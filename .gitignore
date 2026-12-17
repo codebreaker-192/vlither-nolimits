@@ -1,0 +1,33 @@
+build/
+app/res/shaders/bin
+thermite/res/shaders/bin
+*.dat
+*.zip
+*.ini
+*.cache
+compile_commands.json
+
+# Android build / IDE / signing
+android/.gradle/
+android/app/.cxx/
+android/local.properties
+android/keystore.properties
+android/keystore/
+.idea/
+.vscode/
+*.apk
+*.aab
+*.log
+
+# Generated texture binaries: rebuild with tools/texpack (see README)
+app/res/textures/*.ktx
+android/app/src/main/assets/app/res/textures/*.ktx
+
+# Private working notes
+reports/
+
+# Temporary analysis outputs
+tmp/
+
+# Local agent configuration
+.opencode/
