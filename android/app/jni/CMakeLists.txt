@@ -64,7 +64,7 @@ target_include_directories(main PRIVATE
 target_compile_definitions(main PRIVATE
     CGLM_FORCE_DEPTH_ZERO_TO_ONE
     CIMGUI_NO_EXPORT
-    APP_VERSION="2.6.6"
+    APP_VERSION="2.6.7"
     SETTINGS_VERSION="1.7"
 )
 target_compile_options(main PRIVATE ${VLITHER_OPT_FLAGS})

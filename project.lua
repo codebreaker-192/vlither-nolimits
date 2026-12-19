@@ -111,7 +111,7 @@ workspace "vlither"
     libdirs { vk_path .. "/lib" }
     files { "app/src/**.c", "app/src/**.cpp" }
     defines {
-      "APP_VERSION=\"2.6.6\"",
+      "APP_VERSION=\"2.6.7\"",
       "SETTINGS_VERSION=\"1.7\""
     }
 
