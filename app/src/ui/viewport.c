@@ -95,9 +95,8 @@ void ui_viewport(tenv* env) {
   tuser_data* usr = env->usr;
   tcontext* ctx = env->ctx;
 
-  // No game image behind menus/settings: the swapchain is cleared instead of
-  // showing the last frame from a previous match or HUD editor session.
-  if (usr->gdata.curr_screen != PLAYING) return;
+  if (usr->gdata.curr_screen != PLAYING &&
+      usr->gdata.curr_screen != SKIN_EDITOR) return;
 
 
   
