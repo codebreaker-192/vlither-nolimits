@@ -63,7 +63,7 @@ KTX files the Android build has no textures: the APK assets are ASTC-only.
 
 APKs are published on the
 [Releases page](https://github.com/codebreaker-192/vlither-nolimits/releases).
-The current version is 2.6.5.
+The current version is 2.6.6.
 
 ## License
 
