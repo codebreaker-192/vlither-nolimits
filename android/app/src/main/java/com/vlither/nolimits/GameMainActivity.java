@@ -54,6 +54,7 @@ public class GameMainActivity extends GameActivity {
             new ArrayBlockingQueue<>(PHOTO_QUEUE_CAPACITY),
             new ThreadPoolExecutor.DiscardOldestPolicy());
     private int[] supportedRefreshRates;
+    private AlertDialog activeTextDialog;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -64,6 +65,10 @@ public class GameMainActivity extends GameActivity {
 
     @Override
     protected void onDestroy() {
+        if (activeTextDialog != null && activeTextDialog.isShowing()) {
+            activeTextDialog.dismiss();
+            activeTextDialog = null;
+        }
         // Kill photo writes run on a dedicated executor: stop it with the
         // activity instead of leaking the thread until process death.
         photoExecutor.shutdown();
@@ -191,10 +196,13 @@ public class GameMainActivity extends GameActivity {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (activeTextDialog != null && activeTextDialog.isShowing()) {
+                    activeTextDialog.dismiss();
+                }
                 final EditText input = new EditText(GameMainActivity.this);
                 input.setText(value);
                 input.setSelection(input.getText().length());
-                new AlertDialog.Builder(GameMainActivity.this)
+                activeTextDialog = new AlertDialog.Builder(GameMainActivity.this)
                         .setTitle(title)
                         .setView(input)
                         .setPositiveButton("OK", (dialog, which) ->

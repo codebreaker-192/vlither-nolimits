@@ -286,7 +286,7 @@ void _tcontext_create_device(tcontext* context) {
   vkGetDeviceQueue(context->device, context->queue_family, 0, &context->queue);
 }
 
-void _tcontext_create_swapchain(tcontext* context, bool vsync) {
+bool _tcontext_create_swapchain(tcontext* context, bool vsync) {
   VkSurfaceCapabilitiesKHR capabilities;
   vkGetPhysicalDeviceSurfaceCapabilitiesKHR(context->ph_device,
                                             context->surface, &capabilities);
@@ -417,6 +417,12 @@ void _tcontext_create_swapchain(tcontext* context, bool vsync) {
         capabilities.maxImageCount, context->min_image_count, context->fif,
         context->window->env->config.extra_swapchain_images, context->gpu_vendor,
         "FIFO", result);
+  if (result != VK_SUCCESS) {
+    context->swapchain = VK_NULL_HANDLE;
+    context->swapchain_ok = false;
+    return false;
+  }
+  return true;
 }
 
 void _tcontext_create_renderpass(tcontext* context) {
@@ -704,8 +710,9 @@ tcontext* tcontext_create(twindow* window, bool vsync, int fif) {
   context->fif = fif;
   context->swapchain = VK_NULL_HANDLE;
   context->old_swapchain = VK_NULL_HANDLE;
-  context->swapchain_ok = true;
+  context->swapchain_ok = false;
   context->current_frame = 0;
+  context->image_acquired = false;
   context->pre_present_hook = NULL;
   context->pre_present_userdata = NULL;
 
@@ -716,21 +723,47 @@ tcontext* tcontext_create(twindow* window, bool vsync, int fif) {
     return NULL;
   }
   _tcontext_create_device(context);
-  _tcontext_create_swapchain(context, vsync);
+  if (!_tcontext_create_swapchain(context, vsync)) {
+    vkDestroyDevice(context->device, NULL);
+    vkDestroySurfaceKHR(context->instance, context->surface, NULL);
+    vkDestroyInstance(context->instance, NULL);
+    free(context);
+    return NULL;
+  }
   _tcontext_create_renderpass(context);
   _tcontext_create_views(context);
   _tcontext_create_frames(context);
   _tcontext_create_allocator(context);
   _tcontext_create_pipeline_cache(context);
   _tcontext_create_descriptor_pool(context);
+  context->swapchain_ok = true;
   // The window that INIT_WINDOW delivered while twindow_create() was waiting
   // is already the one this context was built from: nothing to rebuild.
   window->_recreate_surface = false;
   return context;
 }
 
+static void _tcontext_reset_present_semaphore(tcontext* context,
+                                              tcontext_frame* fr) {
+  VkSemaphore sem = VK_NULL_HANDLE;
+  if (vkCreateSemaphore(context->device,
+                        &(VkSemaphoreCreateInfo){
+                            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                            .pNext = NULL,
+                            .flags = 0},
+                        NULL, &sem) == VK_SUCCESS) {
+    vkDestroySemaphore(context->device, fr->present_complete, NULL);
+    fr->present_complete = sem;
+  }
+}
+
 void tcontext_resize(tcontext* context, const ivec2 size, bool vsync) {
   (void)size;
+  if (context->image_acquired) {
+    context->image_acquired = false;
+    _tcontext_reset_present_semaphore(
+        context, context->frames + context->current_frame);
+  }
   tcontext_wait_idle(context);
   context->old_swapchain = context->swapchain;
 
@@ -746,11 +779,12 @@ void tcontext_resize(tcontext* context, const ivec2 size, bool vsync) {
     context->swapchain_frames = NULL;
   }
 
-  _tcontext_create_swapchain(context, vsync);
+  bool ok = _tcontext_create_swapchain(context, vsync);
   if (context->old_swapchain != VK_NULL_HANDLE) {
     vkDestroySwapchainKHR(context->device, context->old_swapchain, NULL);
     context->old_swapchain = VK_NULL_HANDLE;
   }
+  if (!ok) return;
   _tcontext_create_views(context);
 
   if (context->image_count != old_image_count) {
@@ -780,6 +814,11 @@ bool tcontext_recreate_surface(tcontext* context, twindow* window,
   if (!native_window) {
     context->swapchain_ok = false;
     return false;
+  }
+  if (context->image_acquired) {
+    context->image_acquired = false;
+    _tcontext_reset_present_semaphore(
+        context, context->frames + context->current_frame);
   }
   tcontext_wait_idle(context);
 
@@ -818,7 +857,7 @@ bool tcontext_recreate_surface(tcontext* context, twindow* window,
     return false;
   }
 
-  _tcontext_create_swapchain(context, vsync);
+  if (!_tcontext_create_swapchain(context, vsync)) return false;
   _tcontext_create_views(context);
 
   if (context->image_count != old_image_count) {
@@ -851,14 +890,15 @@ bool tcontext_wait_frame(tcontext* context) {
   return true;
 }
 
-bool tcontext_begin(tcontext* context) {
+bool tcontext_acquire_image(tcontext* context) {
+  if (!context || !context->swapchain_ok) return false;
+#ifdef __ANDROID__
+  if (!context->window || !context->window->native_window) return false;
+#endif
+  if (context->image_acquired) return true;
   tcontext_frame* fr = context->frames + context->current_frame;
-  context->draw_calls = 0;
   tcontext_wait_frame(context);
-  fr->frame_waited = false;
 
-  // 1 s timeout: a backgrounded surface must not block the app thread (which
-  // also processes the window events) forever.
   VkResult r = vkAcquireNextImageKHR(context->device, context->swapchain,
                                      1000000000ULL, fr->present_complete,
                                      VK_NULL_HANDLE, &context->current_image);
@@ -871,7 +911,6 @@ bool tcontext_begin(tcontext* context) {
     return false;
   }
   if (r == VK_TIMEOUT) {
-    // No image yet; the fence stays signaled so the next attempt is clean.
     return false;
   }
   if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
@@ -883,20 +922,91 @@ bool tcontext_begin(tcontext* context) {
     VKLOG("acquire: image %u out of range (%u)", context->current_image,
           context->image_count);
     context->swapchain_ok = false;
-    // present_complete was signalled by the acquire but has no consumer:
-    // swap in a fresh semaphore so the next acquire is valid.
-    VkSemaphore sem = VK_NULL_HANDLE;
-    if (vkCreateSemaphore(context->device,
-                          &(VkSemaphoreCreateInfo){
-                              .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-                              .pNext = NULL,
-                              .flags = 0},
-                          NULL, &sem) == VK_SUCCESS) {
-      vkDestroySemaphore(context->device, fr->present_complete, NULL);
-      fr->present_complete = sem;
-    }
+    _tcontext_reset_present_semaphore(context, fr);
     return false;
   }
+  context->image_acquired = true;
+  return true;
+}
+
+void tcontext_discard_image(tcontext* context) {
+  if (!context || !context->image_acquired) return;
+  tcontext_frame* fr = context->frames + context->current_frame;
+  context->image_acquired = false;
+  fr->frame_waited = false;
+  if (!context->swapchain_ok || context->swapchain == VK_NULL_HANDLE) {
+    _tcontext_reset_present_semaphore(context, fr);
+    return;
+  }
+  vkResetFences(context->device, 1, &fr->wait_fence);
+  vkResetCommandBuffer(fr->cmd, 0);
+  vkBeginCommandBuffer(fr->cmd,
+                       &(VkCommandBufferBeginInfo){
+                           .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                           .pNext = NULL,
+                           .flags = 0,
+                           .pInheritanceInfo = NULL});
+  vkEndCommandBuffer(fr->cmd);
+  VkResult submit_result = vkQueueSubmit(
+      context->queue, 1,
+      &(VkSubmitInfo){.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                      .pNext = NULL,
+                      .waitSemaphoreCount = 1,
+                      .pWaitSemaphores = &fr->present_complete,
+                      .pWaitDstStageMask =
+                          &(VkPipelineStageFlags){
+                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT},
+                      .commandBufferCount = 1,
+                      .pCommandBuffers = &fr->cmd,
+                      .signalSemaphoreCount = 1,
+                      .pSignalSemaphores =
+                          &context->render_completes[context->current_image]},
+      fr->wait_fence);
+  if (submit_result != VK_SUCCESS) {
+    VkFence fence = VK_NULL_HANDLE;
+    if (vkCreateFence(context->device,
+                      &(VkFenceCreateInfo){
+                          .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+                          .pNext = NULL,
+                          .flags = VK_FENCE_CREATE_SIGNALED_BIT},
+                      NULL, &fence) == VK_SUCCESS) {
+      vkDestroyFence(context->device, fr->wait_fence, NULL);
+      fr->wait_fence = fence;
+    }
+    _tcontext_reset_present_semaphore(context, fr);
+    context->swapchain_ok = false;
+    return;
+  }
+  VkResult r = vkQueuePresentKHR(
+      context->queue,
+      &(VkPresentInfoKHR){
+          .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+          .pNext = NULL,
+          .waitSemaphoreCount = 1,
+          .pWaitSemaphores = &context->render_completes[context->current_image],
+          .swapchainCount = 1,
+          .pSwapchains = &context->swapchain,
+          .pImageIndices = &context->current_image,
+          .pResults = NULL});
+  if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+    context->swapchain_ok = false;
+  } else if (r == VK_ERROR_SURFACE_LOST_KHR) {
+    context->window->_recreate_surface = true;
+    context->swapchain_ok = false;
+  }
+  context->current_frame = (context->current_frame + 1) % context->fif;
+}
+
+bool tcontext_begin(tcontext* context) {
+  tcontext_frame* fr = context->frames + context->current_frame;
+  context->draw_calls = 0;
+  tcontext_wait_frame(context);
+  if (!context->image_acquired && !tcontext_acquire_image(context)) {
+    fr->frame_waited = false;
+    return false;
+  }
+  fr->frame_waited = false;
+  context->image_acquired = false;
   // Only after a successful acquire: resetting earlier left the fence
   // unsignaled forever on an early return (the next wait would deadlock).
   vkResetFences(context->device, 1, &fr->wait_fence);
@@ -1027,6 +1137,7 @@ void tcontext_set_fif(tcontext* context, int fif) {
   if (fif == context->fif) return;
   // The semaphores of the slots about to be reused may still have a pending
   // wait in the queue.
+  tcontext_discard_image(context);
   tcontext_wait_idle(context);
   for (int i = 0; i < context->fif_capacity; i++)
     context->frames[i].frame_waited = false;

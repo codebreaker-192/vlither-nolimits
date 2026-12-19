@@ -27,6 +27,8 @@
 // Owned by tentry_android.c (android_main).
 extern struct android_app* g_android_app;
 
+static bool _key_down[TSCANCODE_COUNT];
+
 static void _set_size(twindow* wnd, struct android_app* app) {
   if (!app->window) return;
   int w = ANativeWindow_getWidth(app->window);
@@ -59,6 +61,8 @@ static void _app_cmd(struct android_app* app, int32_t cmd) {
       // the next INIT_WINDOW arrives.
       wnd->_recreate_surface = true;
       if (wnd->env->ctx) wnd->env->ctx->swapchain_ok = false;
+      if (wnd->env->ms) wnd->env->ms->finger_count = 0;
+      memset(_key_down, 0, sizeof(_key_down));
       break;
     case APP_CMD_WINDOW_RESIZED:
     case APP_CMD_CONFIG_CHANGED:
@@ -135,7 +139,7 @@ static int _key_to_scancode(int32_t keycode) {
   }
 }
 
-static bool _key_down[TSCANCODE_COUNT];
+
 
 
 
@@ -342,8 +346,15 @@ twindow* twindow_create(tenv* env, trender_func render_func,
   while (!g_android_app->window && !g_android_app->destroyRequested) {
     int events;
     struct android_poll_source* source;
-    ALooper_pollOnce(-1, NULL, &events, (void**)&source);
+    int id = ALooper_pollOnce(-1, NULL, &events, (void**)&source);
+    if (id == ALOOPER_POLL_ERROR) break;
     if (source) source->process(g_android_app, source);
+  }
+  if (!g_android_app->window) {
+    g_android_app->onAppCmd = NULL;
+    g_android_app->userData = NULL;
+    free(wnd);
+    return NULL;
   }
   wnd->native_window = g_android_app->window;
   _set_size(wnd, g_android_app);

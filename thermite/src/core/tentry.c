@@ -127,7 +127,7 @@ int tentry(int argc, char** argv, size_t usr_size) {
     // Wait for the slot before sampling input: the fence wait no longer ages
     // the touch. tcontext_begin() reuses this wait.
     tcontext_wait_frame(env.ctx);
-    if (!env.ctx->swapchain_ok) {
+    if (!tcontext_acquire_image(env.ctx)) {
       tprof_end(TPROF_POLL_INPUT);
       tprof_frame_cancel();
       continue;
@@ -154,6 +154,7 @@ int tentry(int argc, char** argv, size_t usr_size) {
     tprof_end(TPROF_INPUT);
     tprof_begin(TPROF_RENDER);
     trender(&env);
+    tcontext_discard_image(env.ctx);
     tprof_end(TPROF_RENDER);
     tkeyboard_update(env.kb);
     tmouse_update(env.ms);
@@ -172,6 +173,7 @@ int tentry(int argc, char** argv, size_t usr_size) {
     }
     tprof_frame_end();
   }
+  tcontext_discard_image(env.ctx);
   tcontext_wait_idle(env.ctx);
 
   tdestroy(&env);

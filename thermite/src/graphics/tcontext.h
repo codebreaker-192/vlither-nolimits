@@ -42,6 +42,7 @@ typedef struct tcontext {
   int fif;
   int fif_capacity;
   int current_frame;
+  bool image_acquired;
   bool swapchain_ok;
   bool astc_decode_mode;
   VkCommandPool cmd_pool;
@@ -80,6 +81,8 @@ bool tcontext_begin(tcontext* context);
 // Waits for the current slot's fence. Called before sampling input so the
 // wait does not age the touch; tcontext_begin() then reuses the result.
 bool tcontext_wait_frame(tcontext* context);
+bool tcontext_acquire_image(tcontext* context);
+void tcontext_discard_image(tcontext* context);
 void tcontext_clear(tcontext* context, const vec4 clear_color);
 void tcontext_end(tcontext* context);
 void tcontext_wait_idle(tcontext* context);

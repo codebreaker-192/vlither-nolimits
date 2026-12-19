@@ -475,6 +475,10 @@ static void _submit_copy(void* data) {
     // the worker uses are freed.
     kill_thread = thread;
     kill_thread_valid = true;
+  } else {
+    vkWaitForFences(ctx->device, 1, &capture_job.fence, VK_TRUE, UINT64_MAX);
+    capture_job.busy = false;
+    capture_job.submitted = false;
   }
 }
 
