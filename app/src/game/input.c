@@ -161,6 +161,4 @@ void input(tenv* env) {
     }
   }
 
-  gameplay_mode* mode = usrs->modes + usrs->hotkeys[HOTKEY_ASSIST].active;
-  if (mode->show_crosshair) igSetMouseCursor(ImGuiMouseCursor_None);
 }

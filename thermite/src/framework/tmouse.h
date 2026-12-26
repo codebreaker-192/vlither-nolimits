@@ -24,8 +24,8 @@ typedef struct tmouse {
   vec2 delta;
   float dwheel;
 
-  // Raw multitouch fingers (SDL finger events), tracked separately so
-  // different touches can drive different controls.
+  // Raw multitouch fingers, tracked separately so different touches can
+  // drive different controls.
   int finger_count;
   tfinger fingers[TMAX_FINGERS];
 

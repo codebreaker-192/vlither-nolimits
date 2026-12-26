@@ -132,6 +132,7 @@ renderer* renderer_create(tenv* env) {
 
   r->bg_tex = create_mipmap_texture(ctx, "app/res/textures/background_4k.png");
   r->tex_atlas = create_mipmap_texture(ctx, "app/res/textures/tex_atlas_8k.png");
+  r->tex_sprites = create_mipmap_texture(ctx, "app/res/textures/tex_sprites.png");
 
   vkCreateRenderPass(
       ctx->device,
@@ -352,7 +353,7 @@ renderer* renderer_create(tenv* env) {
                 .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                 .pImageInfo =
                     &(VkDescriptorImageInfo){
-                        r->linear_sampler, r->tex_atlas->view,
+                        r->linear_sampler, r->tex_sprites->view,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             },
             {
@@ -458,21 +459,9 @@ void renderer_destroy(renderer* r, tcontext* ctx) {
   vkDestroyRenderPass(ctx->device, r->render_pass, NULL);
   free(r->images);
   destroy_texture(ctx, r->tex_atlas);
+  destroy_texture(ctx, r->tex_sprites);
   destroy_texture(ctx, r->bg_tex);
-  if (r->arrow_tex) destroy_texture(ctx, r->arrow_tex);
-  if (r->joy_base_tex) destroy_texture(ctx, r->joy_base_tex);
-  if (r->joy_knob_tex) destroy_texture(ctx, r->joy_knob_tex);
-  if (r->boost_tex) destroy_texture(ctx, r->boost_tex);
-  if (r->hotkey_bg_tex) destroy_texture(ctx, r->hotkey_bg_tex);
-  for (int i = 0; i < 4; i++) {
-    if (r->icon_tex[i]) destroy_texture(ctx, r->icon_tex[i]);
-  }
-  if (r->zoom_in_tex) destroy_texture(ctx, r->zoom_in_tex);
-  if (r->zoom_out_tex) destroy_texture(ctx, r->zoom_out_tex);
-  if (r->zoom_track_tex) destroy_texture(ctx, r->zoom_track_tex);
-  if (r->zoom_knob_tex) destroy_texture(ctx, r->zoom_knob_tex);
-  if (r->zoom_bg_tex) destroy_texture(ctx, r->zoom_bg_tex);
-  if (r->globe_tex) destroy_texture(ctx, r->globe_tex);
+  if (r->ui_atlas_tex) destroy_texture(ctx, r->ui_atlas_tex);
   vkDestroySampler(ctx->device, r->nearest_sampler, NULL);
   vkDestroySampler(ctx->device, r->linear_sampler, NULL);
   free(r);
@@ -482,6 +471,12 @@ void renderer_resize(renderer* r, tcontext* ctx, ivec2 size) {
   vkQueueWaitIdle(ctx->queue);
   _destroy_image_data(r, ctx);
   _create_image_data(r, ctx, size);
+}
+
+void renderer_recreate_cursor_pipeline(renderer* r, tcontext* ctx) {
+  if (!r || !r->cr) return;
+  spr_renderer_destroy(r->cr, ctx);
+  r->cr = spr_renderer_create(ctx, 1, r->pipeline_layout, ctx->renderpass);
 }
 
 void renderer_clear_instances(renderer* r) {

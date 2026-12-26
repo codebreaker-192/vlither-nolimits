@@ -44,7 +44,10 @@ typedef struct tcontext {
   int current_frame;
   bool image_acquired;
   bool swapchain_ok;
+  bool swapchain_suboptimal;
   bool astc_decode_mode;
+  void (*renderpass_changed_hook)(void* data);
+  void* renderpass_changed_userdata;
   VkCommandPool cmd_pool;
   tcontext_frame* frames;
   VkSemaphore* render_completes;
@@ -74,9 +77,9 @@ typedef struct tcontext {
 
 VkShaderModule tcontext_create_shader(tcontext* context, const char* filename);
 
-tcontext* tcontext_create(twindow* window, bool vsync, int fif);
-void tcontext_resize(tcontext* context, const ivec2 size, bool vsync);
-bool tcontext_recreate_surface(tcontext* context, twindow* window, bool vsync);
+tcontext* tcontext_create(twindow* window, int fif);
+void tcontext_resize(tcontext* context, const ivec2 size);
+bool tcontext_recreate_surface(tcontext* context, twindow* window);
 bool tcontext_begin(tcontext* context);
 // Waits for the current slot's fence. Called before sampling input so the
 // wait does not age the touch; tcontext_begin() then reuses the result.

@@ -1,6 +1,7 @@
 #ifndef SNAKE_H
 #define SNAKE_H
 
+#include "antenna.h"
 #include "body_part.h"
 #include "gpt.h"
 #include <stdint.h>
@@ -66,6 +67,8 @@ typedef struct snake {
 
   bool cusk;
   bool dead;
+
+  antenna_chain ant;
 
   body_part* pts;
   gpt* gptz;

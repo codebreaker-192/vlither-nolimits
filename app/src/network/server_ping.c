@@ -1,4 +1,5 @@
 #include "server_ping.h"
+#include "server_bootstrap.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -7,6 +8,13 @@
 #include <string.h>
 
 #include <framework/twindow.h>
+
+#ifdef __ANDROID__
+#include <jni.h>
+extern JNIEnv* tandroid_jni_env(void);
+extern void tandroid_jni_env_release(JNIEnv* env);
+extern jobject tandroid_activity(void);
+#endif
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -34,162 +42,25 @@ typedef socklen_t socklen_type;
 #include <stdatomic.h>
 
 #define PROBE_THREAD_COUNT 8
-#define ICMP_TIMEOUT_MS 800
 #define TCP_TIMEOUT_MS 900
+#define MAX_PUBLIC_SERVERS 512
+#define DOME_SERVER_COUNT 7
+#define BOOTSTRAP_URL "https://slither.io/i80124m.txt"
 
 typedef struct probe_entry {
   int id;
-  const char* ip;
+  char ip[16];
   int port;
   bool dome;
   _Atomic int state;
   _Atomic int ms;
 } probe_entry;
 
-// Public endpoints first, BattleDome after: index math relies on that order.
-static probe_entry entries[] = {
-    {6129, "15.204.212.200", 443, false},
-    {7870, "15.204.212.200", 444, false},
-    {4863, "15.204.212.200", 475, false},
-    {8335, "15.204.213.229", 443, false},
-    {2740, "15.204.213.229", 444, false},
-    {8472, "15.204.213.229", 475, false},
-    {6250, "15.235.216.115", 443, false},
-    {5315, "15.235.216.115", 444, false},
-    {2928, "15.235.216.115", 475, false},
-    {8597, "15.235.216.150", 443, false},
-    {4924, "15.235.216.150", 444, false},
-    {6050, "15.235.216.150", 475, false},
-    {7460, "15.235.218.24", 443, false},
-    {2220, "15.235.218.24", 444, false},
-    {2065, "15.235.218.24", 475, false},
-    {9259, "23.29.125.178", 443, false},
-    {8400, "23.29.125.178", 444, false},
-    {7711, "23.29.125.178", 475, false},
-    {9566, "23.227.195.74", 443, false},
-    {4164, "23.227.195.74", 444, false},
-    {2761, "23.227.195.74", 475, false},
-    {9121, "45.158.39.98", 443, false},
-    {9119, "45.158.39.98", 444, false},
-    {6564, "45.158.39.98", 475, false},
-    {2819, "45.158.39.114", 443, false},
-    {5196, "45.158.39.114", 444, false},
-    {8880, "45.158.39.114", 475, false},
-    {5674, "45.158.39.122", 443, false},
-    {5671, "45.158.39.122", 444, false},
-    {2484, "45.158.39.122", 475, false},
-    {9329, "51.161.208.162", 443, false},
-    {4305, "51.161.208.162", 444, false},
-    {2292, "51.161.208.162", 475, false},
-    {6698, "51.161.209.120", 443, false},
-    {7531, "51.161.209.120", 444, false},
-    {5728, "51.161.209.120", 475, false},
-    {3394, "57.128.20.155", 443, false},
-    {2689, "57.128.20.155", 444, false},
-    {3603, "57.128.20.155", 475, false},
-    {4368, "57.128.202.109", 443, false},
-    {5574, "57.128.202.109", 444, false},
-    {3336, "57.128.202.109", 475, false},
-    {4646, "57.128.202.110", 443, false},
-    {7707, "57.128.202.110", 444, false},
-    {6377, "57.128.202.110", 475, false},
-    {6117, "57.128.202.111", 443, false},
-    {9163, "57.128.202.111", 444, false},
-    {4622, "57.128.202.111", 475, false},
-    {9637, "57.129.37.42", 443, false},
-    {4263, "57.129.37.42", 444, false},
-    {5608, "57.129.37.42", 475, false},
-    {6934, "57.129.37.44", 443, false},
-    {2407, "57.129.37.44", 444, false},
-    {8255, "57.129.37.44", 475, false},
-    {3281, "66.165.238.34", 443, false},
-    {4371, "66.165.238.34", 444, false},
-    {8344, "66.165.238.34", 475, false},
-    {7563, "92.222.100.202", 443, false},
-    {7806, "92.222.100.202", 444, false},
-    {5834, "92.222.100.202", 475, false},
-    {6596, "92.222.100.203", 443, false},
-    {9893, "92.222.100.203", 444, false},
-    {8039, "92.222.100.203", 475, false},
-    {5362, "94.20.222.150", 443, false},
-    {4490, "94.20.222.150", 444, false},
-    {7901, "94.20.222.150", 475, false},
-    {3833, "95.216.38.155", 443, false},
-    {3215, "95.216.38.155", 444, false},
-    {4192, "95.216.38.155", 475, false},
-    {4617, "95.216.39.140", 443, false},
-    {3739, "95.216.39.140", 444, false},
-    {5188, "95.216.39.140", 475, false},
-    {6873, "95.216.39.141", 443, false},
-    {3082, "95.216.39.141", 444, false},
-    {7989, "95.216.39.141", 475, false},
-    {8492, "102.218.213.17", 443, false},
-    {7376, "102.218.213.17", 444, false},
-    {7720, "102.218.213.17", 475, false},
-    {7539, "103.4.29.17", 443, false},
-    {7380, "103.4.29.17", 444, false},
-    {8966, "103.4.29.17", 475, false},
-    {4116, "107.155.76.138", 443, false},
-    {7771, "107.155.76.138", 444, false},
-    {6383, "107.155.76.138", 475, false},
-    {8920, "107.155.83.170", 443, false},
-    {8070, "107.155.83.170", 444, false},
-    {6211, "107.155.83.170", 475, false},
-    {2497, "107.155.98.194", 443, false},
-    {3619, "107.155.98.194", 444, false},
-    {4614, "107.155.98.194", 475, false},
-    {3402, "107.155.103.54", 443, false},
-    {2260, "107.155.103.54", 444, false},
-    {7628, "107.155.103.54", 475, false},
-    {8678, "135.125.74.228", 443, false},
-    {4369, "135.125.74.228", 444, false},
-    {8908, "135.125.74.228", 475, false},
-    {5443, "135.125.74.229", 443, false},
-    {9668, "135.125.74.229", 444, false},
-    {4886, "135.125.74.229", 475, false},
-    {9051, "135.125.74.230", 443, false},
-    {8145, "135.125.74.230", 444, false},
-    {2550, "135.125.74.230", 475, false},
-    {5535, "144.168.36.90", 443, false},
-    {7317, "144.168.36.90", 444, false},
-    {4513, "144.168.36.90", 475, false},
-    {2817, "144.168.36.194", 443, false},
-    {4292, "144.168.36.194", 444, false},
-    {4917, "144.168.36.194", 475, false},
-    {6029, "148.113.20.151", 443, false},
-    {8828, "148.113.20.151", 444, false},
-    {4817, "148.113.20.151", 475, false},
-    {5866, "162.19.235.91", 443, false},
-    {8902, "162.19.235.91", 444, false},
-    {2869, "162.19.235.91", 475, false},
-    {6041, "181.41.140.146", 443, false},
-    {8848, "181.41.140.146", 444, false},
-    {4219, "181.41.140.146", 475, false},
-    {8979, "181.41.140.170", 443, false},
-    {4571, "181.41.140.170", 444, false},
-    {6561, "181.41.140.170", 475, false},
-    {7031, "181.41.140.178", 443, false},
-    {8127, "181.41.140.178", 444, false},
-    {9178, "181.41.140.178", 475, false},
-    {6644, "185.199.38.101", 443, false},
-    {3586, "185.199.38.101", 444, false},
-    {5399, "185.199.38.101", 475, false},
-    {9437, "192.211.52.146", 443, false},
-    {5724, "192.211.52.146", 444, false},
-    {7477, "192.211.52.146", 475, false},
-    {4620, "198.244.228.230", 443, false},
-    {2819, "198.244.228.230", 444, false},
-    {5271, "198.244.228.230", 475, false},
-    {5651, "198.244.231.35", 443, false},
-    {6622, "198.244.231.35", 444, false},
-    {3442, "198.244.231.35", 475, false},
-    {2207, "213.159.5.171", 443, false},
-    {7490, "213.159.5.171", 444, false},
-    {4442, "213.159.5.171", 475, false},
-    {3088, "217.138.162.194", 443, false},
-    {9670, "217.138.162.194", 444, false},
-    {9706, "217.138.162.194", 475, false},
+static probe_entry public_entries[MAX_PUBLIC_SERVERS];
+static int public_count;
+static _Atomic int active_public_count;
 
+static probe_entry dome_entries[DOME_SERVER_COUNT] = {
     {-1, "139.84.170.60", 444, true},
     {-1, "45.76.102.107", 444, true},
     {-1, "206.206.76.190", 444, true},
@@ -199,26 +70,35 @@ static probe_entry entries[] = {
     {-1, "216.128.169.33", 444, true},
 };
 
-#define PUBLIC_SERVER_COUNT 141
-#define DOME_SERVER_COUNT 7
-#define ENTRY_COUNT (PUBLIC_SERVER_COUNT + DOME_SERVER_COUNT)
-
-_Static_assert(sizeof(entries) / sizeof(entries[0]) == ENTRY_COUNT,
-               "server table does not match the declared counts");
-
-static _Atomic int next_entry;
-static _Atomic int active_workers;
-static bool started;
-
 static const char* dome_names[DOME_SERVER_COUNT] = {
     "IN BATTLEFOME", "JP BATTLEFOME", "SG BATTLEFOME", "EU BATTLEFOME",
     "US BATTLEFOME", "US BATTLEFOME / West Coast", "BR BATTLEFOME"};
 
-// Last sweep, kept in the app data dir so entering the list does not ping
-// every endpoint again. This is not the Vulkan pipeline cache.
+#ifdef _WIN32
+static CRITICAL_SECTION entries_lock;
+static bool entries_lock_init;
+static void lock_entries(void) {
+  if (!entries_lock_init) {
+    InitializeCriticalSection(&entries_lock);
+    entries_lock_init = true;
+  }
+  EnterCriticalSection(&entries_lock);
+}
+static void unlock_entries(void) { LeaveCriticalSection(&entries_lock); }
+#else
+static pthread_mutex_t entries_lock = PTHREAD_MUTEX_INITIALIZER;
+static void lock_entries(void) { pthread_mutex_lock(&entries_lock); }
+static void unlock_entries(void) { pthread_mutex_unlock(&entries_lock); }
+#endif
+
+static _Atomic int next_entry;
+static _Atomic int active_workers;
+static _Atomic int sweep_total;
+static bool started;
+
 #define SERVER_CACHE_FILE "servers.dat"
-#define SERVER_CACHE_MAGIC 0x52534C56u  // "VLSR"
-#define SERVER_CACHE_VERSION 1u
+#define SERVER_CACHE_MAGIC 0x52534C56u
+#define SERVER_CACHE_VERSION 3u
 
 typedef struct server_cache_header {
   uint32_t magic;
@@ -227,8 +107,10 @@ typedef struct server_cache_header {
 } server_cache_header;
 
 typedef struct server_cache_entry {
+  int32_t id;
   char ip[16];
   int32_t port;
+  int32_t dome;
   int32_t state;
   int32_t ms;
 } server_cache_entry;
@@ -244,14 +126,6 @@ static uint64_t now_ms(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
-#endif
-}
-
-static unsigned long process_id(void) {
-#ifdef _WIN32
-  return (unsigned long)GetCurrentProcessId();
-#else
-  return (unsigned long)getpid();
 #endif
 }
 
@@ -272,93 +146,6 @@ static bool make_addr(const char* ip, int port, struct sockaddr_in* addr) {
   return inet_pton(AF_INET, ip, &addr->sin_addr) == 1;
 }
 
-static uint16_t icmp_checksum(const void* data, size_t len) {
-  const uint16_t* words = (const uint16_t*)data;
-  uint32_t sum = 0;
-  while (len > 1) {
-    sum += *words++;
-    len -= 2;
-  }
-  if (len) sum += *(const uint8_t*)words;
-  while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
-  return (uint16_t)~sum;
-}
-
-// Returns the round trip in ms, -1 when the host did not answer, and -2 when
-// this platform does not allow ICMP sockets (the caller then skips phase 1).
-static int icmp_ping(const char* ip, int timeout_ms) {
-  bool raw = false;
-  socket_t fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
-  if (fd == BAD_SOCKET) {
-    fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
-    raw = true;
-  }
-  if (fd == BAD_SOCKET) return -2;
-
-  struct sockaddr_in target;
-  if (!make_addr(ip, 0, &target)) {
-    close_socket(fd);
-    return -2;
-  }
-
-  struct {
-    uint8_t type;
-    uint8_t code;
-    uint16_t checksum;
-    uint16_t id;
-    uint16_t seq;
-  } packet = {.type = 8,
-              .code = 0,
-              .checksum = 0,
-              .id = (uint16_t)process_id(),
-              .seq = 1};
-  packet.checksum = icmp_checksum(&packet, sizeof(packet));
-
-  uint64_t sent = now_ms();
-  if (sendto(fd, (const char*)&packet, sizeof(packet), 0,
-             (struct sockaddr*)&target, (socklen_type)sizeof(target)) < 0) {
-    close_socket(fd);
-    return -2;
-  }
-
-  for (;;) {
-    int left = timeout_ms - (int)(now_ms() - sent);
-    if (left <= 0) break;
-    fd_set readable;
-    FD_ZERO(&readable);
-    FD_SET(fd, &readable);
-    struct timeval tv = {.tv_sec = left / 1000,
-                        .tv_usec = (left % 1000) * 1000};
-#ifdef _WIN32
-    int selected = select(0, &readable, NULL, NULL, &tv);
-#else
-    int selected = select(fd + 1, &readable, NULL, NULL, &tv);
-#endif
-    if (selected <= 0) break;
-
-    char buffer[512];
-    struct sockaddr_in from;
-    socklen_type from_len = (socklen_type)sizeof(from);
-    int received =
-        (int)recvfrom(fd, (char*)buffer, (int)sizeof(buffer), 0,
-                      (struct sockaddr*)&from, &from_len);
-    if (received <= 0) continue;
-    if (from.sin_addr.s_addr != target.sin_addr.s_addr) continue;
-
-    int offset = raw ? (buffer[0] & 0x0f) * 4 : 0;
-    if (received <= offset) continue;
-    if ((uint8_t)buffer[offset] != 0) continue;  // 0 = echo reply
-
-    int rtt = (int)(now_ms() - sent);
-    close_socket(fd);
-    return rtt;
-  }
-
-  close_socket(fd);
-  return -1;
-}
-
-// Non-blocking connect to one port. Returns the latency in ms on success.
 static bool tcp_ping(const char* ip, int port, int timeout_ms, int* out_ms) {
   struct sockaddr_in target;
   if (!make_addr(ip, port, &target)) return false;
@@ -366,7 +153,7 @@ static bool tcp_ping(const char* ip, int port, int timeout_ms, int* out_ms) {
   if (fd == BAD_SOCKET) return false;
   set_nonblocking(fd);
 
-  uint64_t started = now_ms();
+  uint64_t start = now_ms();
   int result =
       connect(fd, (struct sockaddr*)&target, (socklen_type)sizeof(target));
   if (result == 0) {
@@ -385,7 +172,7 @@ static bool tcp_ping(const char* ip, int port, int timeout_ms, int* out_ms) {
   }
 
   bool ok = false;
-  uint64_t deadline = started + (uint64_t)timeout_ms;
+  uint64_t deadline = start + (uint64_t)timeout_ms;
   for (;;) {
     int left = (int)(deadline - now_ms());
     if (left <= 0) break;
@@ -396,7 +183,7 @@ static bool tcp_ping(const char* ip, int port, int timeout_ms, int* out_ms) {
     FD_SET(fd, &writable);
     FD_SET(fd, &errors);
     struct timeval tv = {.tv_sec = left / 1000,
-                        .tv_usec = (left % 1000) * 1000};
+                         .tv_usec = (left % 1000) * 1000};
 #ifdef _WIN32
     int selected = select(0, NULL, &writable, &errors, &tv);
 #else
@@ -409,7 +196,7 @@ static bool tcp_ping(const char* ip, int port, int timeout_ms, int* out_ms) {
     socklen_type error_len = (socklen_type)sizeof(error);
     getsockopt(fd, SOL_SOCKET, SO_ERROR, (char*)&error, &error_len);
     if (error == 0) {
-      *out_ms = (int)(now_ms() - started);
+      *out_ms = (int)(now_ms() - start);
       ok = true;
     }
     break;
@@ -419,20 +206,83 @@ static bool tcp_ping(const char* ip, int port, int timeout_ms, int* out_ms) {
   return ok;
 }
 
+static int fetch_bootstrap_servers(bootstrap_server* out, int max_out) {
+#ifdef __ANDROID__
+  JNIEnv* jni = tandroid_jni_env();
+  jobject activity = tandroid_activity();
+  if (!jni || !activity) {
+    if (jni) tandroid_jni_env_release(jni);
+    return 0;
+  }
+
+  int count = 0;
+  jclass cls = NULL;
+  jmethodID method = NULL;
+  jstring url = NULL;
+  jbyteArray bytes = NULL;
+  char* raw = NULL;
+
+  cls = (*jni)->GetObjectClass(jni, activity);
+  if (!cls || (*jni)->ExceptionCheck(jni)) goto cleanup;
+  method =
+      (*jni)->GetMethodID(jni, cls, "fetchUrlBytes", "(Ljava/lang/String;)[B");
+  if (!method || (*jni)->ExceptionCheck(jni)) goto cleanup;
+  url = (*jni)->NewStringUTF(jni, BOOTSTRAP_URL);
+  if (!url || (*jni)->ExceptionCheck(jni)) goto cleanup;
+
+  bytes = (jbyteArray)(*jni)->CallObjectMethod(jni, activity, method, url);
+  if ((*jni)->ExceptionCheck(jni) || !bytes) goto cleanup;
+
+  jsize len = (*jni)->GetArrayLength(jni, bytes);
+  if (len <= 0) goto cleanup;
+  raw = malloc((size_t)len);
+  if (!raw) goto cleanup;
+  (*jni)->GetByteArrayRegion(jni, bytes, 0, len, (jbyte*)raw);
+  if ((*jni)->ExceptionCheck(jni)) goto cleanup;
+
+  count = server_bootstrap_parse(raw, (size_t)len, out, max_out, true);
+
+cleanup:
+  if ((*jni)->ExceptionCheck(jni)) (*jni)->ExceptionClear(jni);
+  free(raw);
+  if (bytes) (*jni)->DeleteLocalRef(jni, bytes);
+  if (url) (*jni)->DeleteLocalRef(jni, url);
+  if (cls) (*jni)->DeleteLocalRef(jni, cls);
+  tandroid_jni_env_release(jni);
+  return count;
+#else
+  (void)out;
+  (void)max_out;
+  return 0;
+#endif
+}
+
+static probe_entry* entry_at(int index, int pub_n) {
+  if (index < pub_n) return &public_entries[index];
+  int dome_idx = index - pub_n;
+  if (dome_idx >= 0 && dome_idx < DOME_SERVER_COUNT)
+    return &dome_entries[dome_idx];
+  return NULL;
+}
+
 static void probe_worker(void) {
+  int total = atomic_load_explicit(&sweep_total, memory_order_acquire);
+  int pub_n = atomic_load_explicit(&active_public_count, memory_order_acquire);
   for (;;) {
     int index = atomic_fetch_add_explicit(&next_entry, 1, memory_order_relaxed);
-    if (index >= ENTRY_COUNT) break;
-    probe_entry* entry = &entries[index];
+    if (index >= total) break;
+    probe_entry* entry = entry_at(index, pub_n);
+    if (!entry) break;
 
-    int icmp = icmp_ping(entry->ip, ICMP_TIMEOUT_MS);
-    if (icmp == -1) {  // phase 1 failed: discard
-      atomic_store_explicit(&entry->state, PING_DEAD, memory_order_relaxed);
-      continue;
-    }
-    // icmp == -2: no ICMP permission here, go straight to the TCP check.
+    char ip[16];
+    int ping_port;
+    lock_entries();
+    memcpy(ip, entry->ip, sizeof(ip));
+    ping_port = entry->dome ? entry->port : 81;
+    unlock_entries();
+
     int ms = -1;
-    bool ok = tcp_ping(entry->ip, entry->port, TCP_TIMEOUT_MS, &ms);
+    bool ok = tcp_ping(ip, ping_port, TCP_TIMEOUT_MS, &ms);
     if (ok) {
       atomic_store_explicit(&entry->ms, ms, memory_order_relaxed);
       atomic_store_explicit(&entry->state, PING_OK, memory_order_relaxed);
@@ -440,8 +290,6 @@ static void probe_worker(void) {
       atomic_store_explicit(&entry->state, PING_DEAD, memory_order_relaxed);
     }
   }
-  // acq_rel chains the workers: the final decrement publishes every result
-  // written by the previous workers to the thread that sees 0.
   atomic_fetch_sub_explicit(&active_workers, 1, memory_order_acq_rel);
 }
 
@@ -473,6 +321,76 @@ static void start_worker(void) {
 }
 #endif
 
+static void bootstrap_and_probe(void) {
+  bootstrap_server* fetched =
+      malloc((size_t)MAX_PUBLIC_SERVERS * sizeof(bootstrap_server));
+  int fetched_count = 0;
+  if (fetched) {
+    fetched_count = fetch_bootstrap_servers(fetched, MAX_PUBLIC_SERVERS);
+  }
+
+  lock_entries();
+  if (fetched_count > 0) {
+    for (int i = 0; i < fetched_count; i++) {
+      public_entries[i].id = fetched[i].id;
+      memcpy(public_entries[i].ip, fetched[i].ip, sizeof(public_entries[i].ip));
+      public_entries[i].port = fetched[i].port;
+      public_entries[i].dome = false;
+      atomic_store_explicit(&public_entries[i].state, PING_PENDING,
+                            memory_order_relaxed);
+      atomic_store_explicit(&public_entries[i].ms, -1, memory_order_relaxed);
+    }
+    public_count = fetched_count;
+    atomic_store_explicit(&active_public_count, fetched_count,
+                          memory_order_release);
+  } else {
+    for (int i = 0; i < public_count; i++) {
+      atomic_store_explicit(&public_entries[i].state, PING_PENDING,
+                            memory_order_relaxed);
+      atomic_store_explicit(&public_entries[i].ms, -1, memory_order_relaxed);
+    }
+  }
+  int pub_n = public_count;
+  unlock_entries();
+  free(fetched);
+
+  atomic_store_explicit(&sweep_total, pub_n + DOME_SERVER_COUNT,
+                        memory_order_release);
+  atomic_store_explicit(&next_entry, 0, memory_order_release);
+  atomic_store_explicit(&active_workers, PROBE_THREAD_COUNT,
+                        memory_order_release);
+  for (int i = 1; i < PROBE_THREAD_COUNT; i++) start_worker();
+  probe_worker();
+}
+
+#ifdef _WIN32
+static DWORD WINAPI bootstrap_thread_entry(LPVOID arg) {
+  (void)arg;
+  bootstrap_and_probe();
+  return 0;
+}
+static void start_bootstrap_thread(void) {
+  HANDLE thread = CreateThread(NULL, 0, bootstrap_thread_entry, NULL, 0, NULL);
+  if (thread)
+    CloseHandle(thread);
+  else
+    atomic_fetch_sub(&active_workers, 1);
+}
+#else
+static void* bootstrap_thread_entry(void* arg) {
+  (void)arg;
+  bootstrap_and_probe();
+  return NULL;
+}
+static void start_bootstrap_thread(void) {
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, bootstrap_thread_entry, NULL) == 0)
+    pthread_detach(thread);
+  else
+    atomic_fetch_sub(&active_workers, 1);
+}
+#endif
+
 static const char* server_cache_path(void) {
   if (cache_path[0] != '\0') return cache_path;
   char* pref = tget_pref_path("vlither", "nolimits");
@@ -493,25 +411,45 @@ static bool load_server_cache(void) {
   server_cache_header header;
   if (size >= sizeof(header)) {
     memcpy(&header, data, sizeof(header));
-    size_t needed =
-        sizeof(header) + (size_t)header.count * sizeof(server_cache_entry);
+    uint32_t max_count = MAX_PUBLIC_SERVERS + DOME_SERVER_COUNT;
     if (header.magic == SERVER_CACHE_MAGIC &&
         header.version == SERVER_CACHE_VERSION &&
-        header.count == ENTRY_COUNT && size >= needed) {
-      ok = true;
-      const server_cache_entry* cached =
-          (const server_cache_entry*)((const uint8_t*)data + sizeof(header));
-      for (int i = 0; i < ENTRY_COUNT && ok; i++) {
-        ok = false;
-        for (int j = 0; j < ENTRY_COUNT; j++) {
-          if (entries[j].port == cached[i].port &&
-              strcmp(entries[j].ip, cached[i].ip) == 0) {
-            atomic_store(&entries[j].state, cached[i].state);
-            atomic_store(&entries[j].ms, cached[i].ms);
-            ok = true;
-            break;
+        header.count > 0 && header.count <= max_count) {
+      size_t needed =
+          sizeof(header) + (size_t)header.count * sizeof(server_cache_entry);
+      if (size >= needed) {
+        const server_cache_entry* cached =
+            (const server_cache_entry*)((const uint8_t*)data + sizeof(header));
+        lock_entries();
+        int loaded_pub = 0;
+        for (uint32_t i = 0; i < header.count; i++) {
+          if (cached[i].dome) {
+            for (int j = 0; j < DOME_SERVER_COUNT; j++) {
+              if (dome_entries[j].port == cached[i].port &&
+                  strcmp(dome_entries[j].ip, cached[i].ip) == 0) {
+                atomic_store(&dome_entries[j].state, cached[i].state);
+                atomic_store(&dome_entries[j].ms, cached[i].ms);
+                break;
+              }
+            }
+          } else if (loaded_pub < MAX_PUBLIC_SERVERS) {
+            probe_entry* dst = &public_entries[loaded_pub++];
+            dst->id = cached[i].id;
+            memcpy(dst->ip, cached[i].ip, sizeof(dst->ip));
+            dst->ip[sizeof(dst->ip) - 1] = '\0';
+            dst->port = cached[i].port;
+            dst->dome = false;
+            atomic_store(&dst->state, cached[i].state);
+            atomic_store(&dst->ms, cached[i].ms);
           }
         }
+        public_count = loaded_pub;
+        atomic_store_explicit(&active_public_count, loaded_pub,
+                              memory_order_release);
+        atomic_store_explicit(&sweep_total, loaded_pub + DOME_SERVER_COUNT,
+                              memory_order_release);
+        unlock_entries();
+        ok = loaded_pub > 0;
       }
     }
   }
@@ -522,21 +460,42 @@ static bool load_server_cache(void) {
 static void save_server_cache(void) {
   const char* path = server_cache_path();
   if (!path) return;
+  lock_entries();
+  int pub_n = public_count;
+  uint32_t total = (uint32_t)(pub_n + DOME_SERVER_COUNT);
   size_t size = sizeof(server_cache_header) +
-                (size_t)ENTRY_COUNT * sizeof(server_cache_entry);
+                (size_t)total * sizeof(server_cache_entry);
   server_cache_header* header = malloc(size);
-  if (!header) return;
+  if (!header) {
+    unlock_entries();
+    return;
+  }
   header->magic = SERVER_CACHE_MAGIC;
   header->version = SERVER_CACHE_VERSION;
-  header->count = ENTRY_COUNT;
+  header->count = total;
   server_cache_entry* cached = (server_cache_entry*)(header + 1);
-  for (int i = 0; i < ENTRY_COUNT; i++) {
-    snprintf(cached[i].ip, sizeof(cached[i].ip), "%s", entries[i].ip);
-    cached[i].port = entries[i].port;
+  for (int i = 0; i < pub_n; i++) {
+    cached[i].id = public_entries[i].id;
+    snprintf(cached[i].ip, sizeof(cached[i].ip), "%s", public_entries[i].ip);
+    cached[i].port = public_entries[i].port;
+    cached[i].dome = 0;
     cached[i].state =
-        atomic_load_explicit(&entries[i].state, memory_order_relaxed);
-    cached[i].ms = atomic_load_explicit(&entries[i].ms, memory_order_relaxed);
+        atomic_load_explicit(&public_entries[i].state, memory_order_relaxed);
+    cached[i].ms =
+        atomic_load_explicit(&public_entries[i].ms, memory_order_relaxed);
   }
+  for (int i = 0; i < DOME_SERVER_COUNT; i++) {
+    int idx = pub_n + i;
+    cached[idx].id = dome_entries[i].id;
+    snprintf(cached[idx].ip, sizeof(cached[idx].ip), "%s", dome_entries[i].ip);
+    cached[idx].port = dome_entries[i].port;
+    cached[idx].dome = 1;
+    cached[idx].state =
+        atomic_load_explicit(&dome_entries[i].state, memory_order_relaxed);
+    cached[idx].ms =
+        atomic_load_explicit(&dome_entries[i].ms, memory_order_relaxed);
+  }
+  unlock_entries();
   tsave_file(path, header, size);
   free(header);
 }
@@ -571,15 +530,14 @@ bool server_ping_from_cache(void) { return cache_loaded; }
 
 void server_ping_refresh(void) {
   if (atomic_load_explicit(&active_workers, memory_order_acquire) != 0) return;
-  for (int i = 0; i < ENTRY_COUNT; i++) {
-    atomic_store(&entries[i].state, PING_PENDING);
-    atomic_store(&entries[i].ms, -1);
+  for (int i = 0; i < DOME_SERVER_COUNT; i++) {
+    atomic_store(&dome_entries[i].state, PING_PENDING);
+    atomic_store(&dome_entries[i].ms, -1);
   }
   cache_loaded = false;
   cache_saved = false;
-  atomic_store(&next_entry, 0);
-  atomic_store(&active_workers, PROBE_THREAD_COUNT);
-  for (int i = 0; i < PROBE_THREAD_COUNT; i++) start_worker();
+  atomic_store_explicit(&active_workers, 1, memory_order_release);
+  start_bootstrap_thread();
 }
 
 bool server_ping_in_progress(void) {
@@ -587,42 +545,77 @@ bool server_ping_in_progress(void) {
 }
 
 float server_ping_progress(void) {
+  int total = atomic_load_explicit(&sweep_total, memory_order_acquire);
+  int pub_n = atomic_load_explicit(&active_public_count, memory_order_acquire);
+  if (total <= 0) return 0.0f;
   int done = 0;
-  for (int i = 0; i < ENTRY_COUNT; i++)
-    if (atomic_load_explicit(&entries[i].state, memory_order_relaxed) !=
+  for (int i = 0; i < pub_n; i++) {
+    if (atomic_load_explicit(&public_entries[i].state, memory_order_relaxed) !=
         PING_PENDING)
       done++;
-  return (float)done / (float)ENTRY_COUNT;
+  }
+  for (int i = 0; i < DOME_SERVER_COUNT; i++) {
+    if (atomic_load_explicit(&dome_entries[i].state, memory_order_relaxed) !=
+        PING_PENDING)
+      done++;
+  }
+  return (float)done / (float)total;
 }
 
 int server_ping_found(bool dome) {
-  int base = dome ? PUBLIC_SERVER_COUNT : 0;
-  int count = dome ? DOME_SERVER_COUNT : PUBLIC_SERVER_COUNT;
   int found = 0;
-  for (int i = 0; i < count; i++) {
-    probe_entry* entry = &entries[base + i];
-    if (atomic_load_explicit(&entry->state, memory_order_relaxed) == PING_OK)
-      found++;
+  if (dome) {
+    for (int i = 0; i < DOME_SERVER_COUNT; i++) {
+      if (atomic_load_explicit(&dome_entries[i].state, memory_order_relaxed) ==
+          PING_OK)
+        found++;
+    }
+  } else {
+    int pub_n =
+        atomic_load_explicit(&active_public_count, memory_order_acquire);
+    for (int i = 0; i < pub_n; i++) {
+      if (atomic_load_explicit(&public_entries[i].state,
+                               memory_order_relaxed) == PING_OK)
+        found++;
+    }
   }
   return found;
 }
 
 int server_ping_total(bool dome) {
-  return dome ? DOME_SERVER_COUNT : PUBLIC_SERVER_COUNT;
+  if (dome) return DOME_SERVER_COUNT;
+  return atomic_load_explicit(&active_public_count, memory_order_acquire);
 }
 
 bool server_ping_get(bool dome, int index, pinged_server* out) {
-  int base = dome ? PUBLIC_SERVER_COUNT : 0;
-  int count = dome ? DOME_SERVER_COUNT : PUBLIC_SERVER_COUNT;
-  if (index < 0 || index >= count) return false;
-  probe_entry* entry = &entries[base + index];
+  if (!out || index < 0) return false;
+  if (dome) {
+    if (index >= DOME_SERVER_COUNT) return false;
+    probe_entry* entry = &dome_entries[index];
+    out->id = entry->id;
+    out->ip = entry->ip;
+    out->dome = true;
+    out->state = (ping_state)atomic_load_explicit(&entry->state,
+                                                  memory_order_acquire);
+    out->ms = atomic_load_explicit(&entry->ms, memory_order_relaxed);
+    out->port = entry->port;
+    out->name = dome_names[index];
+    return true;
+  }
+  lock_entries();
+  if (index >= public_count) {
+    unlock_entries();
+    return false;
+  }
+  probe_entry* entry = &public_entries[index];
   out->id = entry->id;
   out->ip = entry->ip;
-  out->dome = entry->dome;
+  out->dome = false;
   out->state = (ping_state)atomic_load_explicit(&entry->state,
-                                               memory_order_acquire);
+                                                memory_order_acquire);
   out->ms = atomic_load_explicit(&entry->ms, memory_order_relaxed);
   out->port = entry->port;
-  out->name = dome ? dome_names[index] : NULL;
+  out->name = NULL;
+  unlock_entries();
   return true;
 }

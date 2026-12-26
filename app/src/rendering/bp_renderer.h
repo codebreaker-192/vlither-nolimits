@@ -7,6 +7,8 @@ typedef struct bp_instance {
   vec4s circle;
   vec4s uv_rect;
   vec4s color;
+  vec4s size;
+  float tex;
 } bp_instance;
 
 typedef struct bp_renderer {

@@ -95,6 +95,7 @@ CIMGUI_API bool igImplVulkan_Init(ImGui_ImplVulkan_InitInfo* info);
 CIMGUI_API void igImplVulkan_Shutdown(void);
 CIMGUI_API void igImplVulkan_NewFrame(void);
 CIMGUI_API void igImplVulkan_RenderDrawData(ImDrawData* draw_data,VkCommandBuffer command_buffer,VkPipeline pipeline);
+CIMGUI_API void igImplVulkan_CreateMainPipeline(const ImGui_ImplVulkan_PipelineInfo* info);
 CIMGUI_API void igImplVulkan_UpdateTexture(ImTextureData* tex);
 CIMGUI_API VkDescriptorSet igImplVulkan_AddTexture(VkSampler sampler,VkImageView image_view,VkImageLayout image_layout);
 CIMGUI_API void igImplVulkan_RemoveTexture(VkDescriptorSet descriptor_set);

@@ -27,7 +27,9 @@ UNIT_SRC := \
   $(APP_SRC)/util/mutf8.c \
   $(APP_SRC)/game/text_submit.c \
   $(APP_SRC)/platform/jni_env.c \
-  $(APP_SRC)/game/kill_photo_jni.c
+  $(APP_SRC)/game/kill_photo_jni.c \
+  $(APP_SRC)/network/server_bootstrap.c \
+  $(APP_SRC)/game/saved_skins.c
 
 TEST_SRC := \
   test_main.c \
@@ -35,7 +37,9 @@ TEST_SRC := \
   test_mutf8.c \
   test_text_submit.c \
   test_jni_env.c \
-  test_kill_photo_jni.c
+  test_kill_photo_jni.c \
+  test_server_bootstrap.c \
+  test_saved_skins.c
 
 SRC := $(UNIT_SRC) $(TEST_SRC)
 BIN ?= build/vlither_tests

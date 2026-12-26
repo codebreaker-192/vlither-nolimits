@@ -1,11 +1,19 @@
 #include "texture.h"
 #include <external/stb/stb_image.h>
+#include <stdio.h>
 #include <string.h>
 
 #ifdef __ANDROID__
+#include <android/asset_manager.h>
 #include <android/log.h>
+#include <game-activity/native_app_glue/android_native_app_glue.h>
+#if VLITHER_DEBUG_LOGS
 #define TEXLOG(...) \
   __android_log_print(ANDROID_LOG_INFO, "VlitherTex", __VA_ARGS__)
+#else
+#define TEXLOG(...) ((void)0)
+#endif
+extern struct android_app* g_android_app;
 #else
 #define TEXLOG(...) ((void)0)
 #endif
@@ -52,23 +60,195 @@ static bool texture_format_supported(tcontext* ctx, VkFormat format) {
          (props.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_DST_BIT);
 }
 
-// Loads a KTX1 file holding a full compressed mip chain. Returns NULL if the
-// file is missing or malformed so the caller can fall back to PNG.
-static texture* create_ktx_texture(tcontext* ctx, const char* filename) {
-  size_t file_size = 0;
-  void* file_data = tload_file(filename, &file_size);
-  if (!file_data) return NULL;
+typedef struct {
+  VkBuffer buffer;
+  VmaAllocation memory;
+} texture_staging;
 
-  const uint8_t* bytes = (const uint8_t*)file_data;
+typedef struct {
+  tcontext* ctx;
+  VkCommandBuffer cmd;
+  VkFence fence;
+  texture_staging* staging;
+  int staging_count;
+  int staging_cap;
+  bool recording;
+} texture_upload_batch;
+
+static texture_upload_batch g_texture_batch = {0};
+
+void texture_uploads_flush(tcontext* ctx) {
+  if (g_texture_batch.ctx != ctx || !g_texture_batch.recording) return;
+  VkCommandBuffer cmd = g_texture_batch.cmd;
+  VkFence fence = g_texture_batch.fence;
+  vkEndCommandBuffer(cmd);
+  VkResult submit = vkQueueSubmit(
+      ctx->queue, 1,
+      &(VkSubmitInfo){.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                      .pNext = NULL,
+                      .commandBufferCount = 1,
+                      .pCommandBuffers = &cmd},
+      fence);
+  if (submit != VK_SUCCESS ||
+      vkWaitForFences(ctx->device, 1, &fence, VK_TRUE, 5000000000ULL) !=
+          VK_SUCCESS)
+    vkQueueWaitIdle(ctx->queue);
+  for (int i = 0; i < g_texture_batch.staging_count; i++)
+    vmaDestroyBuffer(ctx->allocator, g_texture_batch.staging[i].buffer,
+                     g_texture_batch.staging[i].memory);
+  free(g_texture_batch.staging);
+  vkDestroyFence(ctx->device, fence, NULL);
+  vkFreeCommandBuffers(ctx->device, ctx->cmd_pool, 1, &cmd);
+  memset(&g_texture_batch, 0, sizeof(g_texture_batch));
+}
+
+static bool texture_batch_begin(tcontext* ctx) {
+  if (g_texture_batch.ctx == ctx && g_texture_batch.recording) return true;
+  if (g_texture_batch.ctx && g_texture_batch.ctx != ctx)
+    texture_uploads_flush(g_texture_batch.ctx);
+  memset(&g_texture_batch, 0, sizeof(g_texture_batch));
+  g_texture_batch.ctx = ctx;
+  if (vkAllocateCommandBuffers(
+          ctx->device,
+          &(VkCommandBufferAllocateInfo){
+              .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+              .commandPool = ctx->cmd_pool,
+              .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+              .commandBufferCount = 1},
+          &g_texture_batch.cmd) != VK_SUCCESS) {
+    memset(&g_texture_batch, 0, sizeof(g_texture_batch));
+    return false;
+  }
+  if (vkCreateFence(ctx->device,
+                    &(VkFenceCreateInfo){
+                        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO},
+                    NULL, &g_texture_batch.fence) != VK_SUCCESS) {
+    vkFreeCommandBuffers(ctx->device, ctx->cmd_pool, 1, &g_texture_batch.cmd);
+    memset(&g_texture_batch, 0, sizeof(g_texture_batch));
+    return false;
+  }
+  if (vkBeginCommandBuffer(
+          g_texture_batch.cmd,
+          &(VkCommandBufferBeginInfo){
+              .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}) !=
+      VK_SUCCESS) {
+    vkDestroyFence(ctx->device, g_texture_batch.fence, NULL);
+    vkFreeCommandBuffers(ctx->device, ctx->cmd_pool, 1, &g_texture_batch.cmd);
+    memset(&g_texture_batch, 0, sizeof(g_texture_batch));
+    return false;
+  }
+  g_texture_batch.recording = true;
+  return true;
+}
+
+static bool texture_batch_reserve(void) {
+  if (g_texture_batch.staging_count < g_texture_batch.staging_cap) return true;
+  int cap = g_texture_batch.staging_cap ? g_texture_batch.staging_cap * 2 : 8;
+  texture_staging* grown =
+      realloc(g_texture_batch.staging, (size_t)cap * sizeof(*grown));
+  if (!grown) return false;
+  g_texture_batch.staging = grown;
+  g_texture_batch.staging_cap = cap;
+  return true;
+}
+
+typedef struct {
+#ifdef __ANDROID__
+  AAsset* asset;
+#endif
+  FILE* file;
+  size_t size;
+} ktx_stream;
+
+static bool ktx_stream_open(const char* path, ktx_stream* stream) {
+  memset(stream, 0, sizeof(*stream));
+#ifdef __ANDROID__
+  if (strncmp(path, "app/", 4) == 0 && g_android_app &&
+      g_android_app->activity) {
+    stream->asset = AAssetManager_open(g_android_app->activity->assetManager,
+                                       path, AASSET_MODE_STREAMING);
+    if (!stream->asset) return false;
+    off_t len = AAsset_getLength(stream->asset);
+    if (len < 0) {
+      AAsset_close(stream->asset);
+      stream->asset = NULL;
+      return false;
+    }
+    stream->size = (size_t)len;
+    return true;
+  }
+#endif
+  stream->file = fopen(path, "rb");
+  if (!stream->file) return false;
+  if (fseek(stream->file, 0, SEEK_END) != 0) {
+    fclose(stream->file);
+    stream->file = NULL;
+    return false;
+  }
+  long len = ftell(stream->file);
+  if (len < 0 || fseek(stream->file, 0, SEEK_SET) != 0) {
+    fclose(stream->file);
+    stream->file = NULL;
+    return false;
+  }
+  stream->size = (size_t)len;
+  return true;
+}
+
+static bool ktx_stream_read(ktx_stream* stream, void* dst, size_t size) {
+  uint8_t* out = dst;
+  size_t got = 0;
+  while (got < size) {
+#ifdef __ANDROID__
+    if (stream->asset) {
+      int n = AAsset_read(stream->asset, out + got, size - got);
+      if (n <= 0) return false;
+      got += (size_t)n;
+    } else
+#endif
+    {
+      size_t n = fread(out + got, 1, size - got, stream->file);
+      if (n == 0) return false;
+      got += n;
+    }
+  }
+  return true;
+}
+
+static bool ktx_stream_skip(ktx_stream* stream, size_t size) {
+  uint8_t scratch[256];
+  while (size > 0) {
+    size_t chunk = size < sizeof(scratch) ? size : sizeof(scratch);
+    if (!ktx_stream_read(stream, scratch, chunk)) return false;
+    size -= chunk;
+  }
+  return true;
+}
+
+static void ktx_stream_close(ktx_stream* stream) {
+#ifdef __ANDROID__
+  if (stream->asset) AAsset_close(stream->asset);
+#endif
+  if (stream->file) fclose(stream->file);
+  memset(stream, 0, sizeof(*stream));
+}
+
+static texture* create_ktx_texture(tcontext* ctx, const char* filename) {
+  ktx_stream stream;
+  if (!ktx_stream_open(filename, &stream)) return NULL;
+  size_t file_size = stream.size;
   const uint8_t identifier[12] = {0xAB, 'K',  'T',  'X', ' ', '1',
                                  '1',  0xBB, '\r', '\n', 0x1A, '\n'};
-  if (file_size < 64 || memcmp(bytes, identifier, 12) != 0) {
-    tfree_file(file_data);
+  uint8_t header_bytes[64];
+  if (file_size < 64 ||
+      !ktx_stream_read(&stream, header_bytes, sizeof(header_bytes)) ||
+      memcmp(header_bytes, identifier, 12) != 0) {
+    ktx_stream_close(&stream);
     return NULL;
   }
 
   uint32_t header[13];
-  memcpy(header, bytes + 12, sizeof(header));
+  memcpy(header, header_bytes + 12, sizeof(header));
   uint32_t endianness = header[0];
   uint32_t gl_internal_format = header[4];
   uint32_t width = header[6];
@@ -83,44 +263,25 @@ static texture* create_ktx_texture(tcontext* ctx, const char* filename) {
   if (endianness != 0x04030201 || format == VK_FORMAT_UNDEFINED ||
       !texture_format_supported(ctx, format) || depth != 0 ||
       array_elements != 0 || faces != 1 || width == 0 || height == 0 ||
-      mip_count == 0) {
-    tfree_file(file_data);
+      mip_count == 0 || (size_t)kv_bytes > file_size - 64) {
+    ktx_stream_close(&stream);
     return NULL;
   }
 
   TEXLOG("%s: %ux%u, %u mips, vk format %d", filename, width, height, mip_count,
          (int)format);
 
-  const uint8_t* cursor = bytes + 64 + kv_bytes;
-  const uint8_t* end = bytes + file_size;
-  const uint8_t** mip_data = malloc(mip_count * sizeof(uint8_t*));
-  uint32_t* mip_sizes = malloc(mip_count * sizeof(uint32_t));
-  bool valid = true;
-  for (uint32_t i = 0; i < mip_count; i++) {
-    if (cursor + 4 > end) {
-      valid = false;
-      break;
-    }
-    uint32_t image_size = 0;
-    memcpy(&image_size, cursor, 4);
-    cursor += 4;
-    if (cursor + image_size > end) {
-      valid = false;
-      break;
-    }
-    mip_data[i] = cursor;
-    mip_sizes[i] = image_size;
-    cursor += image_size;
-    cursor += (4 - (image_size % 4)) % 4;  // KTX mip padding
-  }
-  if (!valid) {
-    free(mip_data);
-    free(mip_sizes);
-    tfree_file(file_data);
+  if (!ktx_stream_skip(&stream, (size_t)kv_bytes)) {
+    ktx_stream_close(&stream);
     return NULL;
   }
+  size_t pos = 64 + (size_t)kv_bytes;
 
   texture* r = malloc(sizeof(texture));
+  if (!r) {
+    ktx_stream_close(&stream);
+    return NULL;
+  }
   VkResult result = vmaCreateImage(
       ctx->allocator,
       &(VkImageCreateInfo){
@@ -144,24 +305,19 @@ static texture* create_ktx_texture(tcontext* ctx, const char* filename) {
       &r->image, &r->memory, NULL);
   if (result != VK_SUCCESS) {
     free(r);
-    free(mip_data);
-    free(mip_sizes);
-    tfree_file(file_data);
+    ktx_stream_close(&stream);
     return NULL;
   }
 
-  size_t total = 0;
-  for (uint32_t i = 0; i < mip_count; i++) total += mip_sizes[i];
-
-  VkBuffer staging_buffer;
-  VmaAllocation staging_memory;
-  VmaAllocationInfo staging_info;
+  VkBuffer staging_buffer = VK_NULL_HANDLE;
+  VmaAllocation staging_memory = VK_NULL_HANDLE;
+  VmaAllocationInfo staging_info = {0};
   result = vmaCreateBuffer(
       ctx->allocator,
       &(VkBufferCreateInfo){.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                             .pNext = NULL,
                             .flags = 0,
-                            .size = total,
+                            .size = file_size,
                             .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                             .sharingMode = VK_SHARING_MODE_EXCLUSIVE},
       &(VmaAllocationCreateInfo){
@@ -169,23 +325,79 @@ static texture* create_ktx_texture(tcontext* ctx, const char* filename) {
                    VMA_ALLOCATION_CREATE_MAPPED_BIT,
           .usage = VMA_MEMORY_USAGE_AUTO},
       &staging_buffer, &staging_memory, &staging_info);
-
-  size_t offset = 0;
-  for (uint32_t i = 0; i < mip_count; i++) {
-    memcpy((uint8_t*)staging_info.pMappedData + offset, mip_data[i],
-           mip_sizes[i]);
-    offset += mip_sizes[i];
+  if (result != VK_SUCCESS || !staging_info.pMappedData) {
+    if (result == VK_SUCCESS)
+      vmaDestroyBuffer(ctx->allocator, staging_buffer, staging_memory);
+    vmaDestroyImage(ctx->allocator, r->image, r->memory);
+    free(r);
+    ktx_stream_close(&stream);
+    return NULL;
   }
 
-  vkResetCommandBuffer(ctx->transfer_cmd, 0);
-  vkBeginCommandBuffer(ctx->transfer_cmd,
-                       &(VkCommandBufferBeginInfo){
-                           .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                           .pNext = NULL,
-                           .flags = 0,
-                           .pInheritanceInfo = NULL});
+  VkDeviceSize* mip_offsets = malloc(mip_count * sizeof(*mip_offsets));
+  if (!mip_offsets) {
+    vmaDestroyBuffer(ctx->allocator, staging_buffer, staging_memory);
+    vmaDestroyImage(ctx->allocator, r->image, r->memory);
+    free(r);
+    ktx_stream_close(&stream);
+    return NULL;
+  }
+
+  bool valid = true;
+  VkDeviceSize offset = 0;
+  for (uint32_t i = 0; i < mip_count; i++) {
+    if (file_size - pos < 4) {
+      valid = false;
+      break;
+    }
+    uint8_t size_bytes[4];
+    if (!ktx_stream_read(&stream, size_bytes, 4)) {
+      valid = false;
+      break;
+    }
+    pos += 4;
+    uint32_t image_size = 0;
+    memcpy(&image_size, size_bytes, 4);
+    if ((size_t)image_size > file_size - pos) {
+      valid = false;
+      break;
+    }
+    mip_offsets[i] = offset;
+    if (image_size > 0 &&
+        !ktx_stream_read(&stream,
+                         (uint8_t*)staging_info.pMappedData + offset,
+                         image_size)) {
+      valid = false;
+      break;
+    }
+    offset += image_size;
+    pos += image_size;
+    uint32_t pad = (4 - (image_size % 4)) % 4;
+    if (pad > 0) {
+      if ((size_t)pad <= file_size - pos) {
+        if (!ktx_stream_skip(&stream, pad)) {
+          valid = false;
+          break;
+        }
+        pos += pad;
+      } else {
+        pos = file_size;
+      }
+    }
+  }
+  ktx_stream_close(&stream);
+
+  if (!valid || !texture_batch_begin(ctx) || !texture_batch_reserve()) {
+    free(mip_offsets);
+    vmaDestroyBuffer(ctx->allocator, staging_buffer, staging_memory);
+    vmaDestroyImage(ctx->allocator, r->image, r->memory);
+    free(r);
+    return NULL;
+  }
+
+  VkCommandBuffer cmd = g_texture_batch.cmd;
   vkCmdPipelineBarrier(
-      ctx->transfer_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1,
       &(VkImageMemoryBarrier){
           .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -203,13 +415,12 @@ static texture* create_ktx_texture(tcontext* ctx, const char* filename) {
                                .baseArrayLayer = 0,
                                .layerCount = 1}});
 
-  offset = 0;
   for (uint32_t i = 0; i < mip_count; i++) {
     vkCmdCopyBufferToImage(
-        ctx->transfer_cmd, staging_buffer, r->image,
+        cmd, staging_buffer, r->image,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
         &(VkBufferImageCopy){
-            .bufferOffset = offset,
+            .bufferOffset = mip_offsets[i],
             .bufferRowLength = 0,
             .bufferImageHeight = 0,
             .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
@@ -219,11 +430,10 @@ static texture* create_ktx_texture(tcontext* ctx, const char* filename) {
             .imageOffset = {0, 0, 0},
             .imageExtent = {GLM_MAX(1u, width >> i), GLM_MAX(1u, height >> i),
                             1}});
-    offset += mip_sizes[i];
   }
 
   vkCmdPipelineBarrier(
-      ctx->transfer_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+      cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1,
       &(VkImageMemoryBarrier){
           .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -240,32 +450,11 @@ static texture* create_ktx_texture(tcontext* ctx, const char* filename) {
                                .levelCount = mip_count,
                                .baseArrayLayer = 0,
                                .layerCount = 1}});
-  vkEndCommandBuffer(ctx->transfer_cmd);
 
-  VkResult submit_result = vkQueueSubmit(
-      ctx->queue, 1,
-      &(VkSubmitInfo){.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                      .pNext = NULL,
-                      .commandBufferCount = 1,
-                      .pCommandBuffers = &ctx->transfer_cmd},
-      ctx->transfer_fence);
-  VkResult wait_result = vkWaitForFences(ctx->device, 1, &ctx->transfer_fence,
-                                        VK_TRUE, 5000000000ULL);
-  vkResetFences(ctx->device, 1, &ctx->transfer_fence);
+  g_texture_batch.staging[g_texture_batch.staging_count++] =
+      (texture_staging){staging_buffer, staging_memory};
+  free(mip_offsets);
 
-  vmaDestroyBuffer(ctx->allocator, staging_buffer, staging_memory);
-  free(mip_data);
-  free(mip_sizes);
-  free(file_data);
-
-  if (submit_result != VK_SUCCESS || wait_result != VK_SUCCESS) {
-    vmaDestroyImage(ctx->allocator, r->image, r->memory);
-    free(r);
-    return NULL;
-  }
-
-  // ASTC decoded to plain 8-bit: same look for 8-bit art, less bandwidth
-  // and power on mobile.
   VkImageViewASTCDecodeModeEXT decode = {
       .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_ASTC_DECODE_MODE_EXT,
       .pNext = NULL,
@@ -584,37 +773,40 @@ texture* create_mipmap_texture(tcontext* ctx, const char* filename) {
 
 texture* create_minimap_texture(tcontext* ctx, int width) {
   texture* r = malloc(sizeof(texture));
-  vmaCreateImage(
-      ctx->allocator,
-      &(VkImageCreateInfo){
-          .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-          .pNext = NULL,
-          .flags = 0,
-          .imageType = VK_IMAGE_TYPE_2D,
-          .format = VK_FORMAT_R8_UNORM,
-          .extent = {width, width, 1},
-          .mipLevels = 1,
-          .arrayLayers = 1,
-          .samples = VK_SAMPLE_COUNT_1_BIT,
-          .tiling = VK_IMAGE_TILING_OPTIMAL,
-          .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-          .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-          .queueFamilyIndexCount = 0,
-          .pQueueFamilyIndices = NULL,
-          .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED},
-      &(VmaAllocationCreateInfo){
-          .flags = 0, .usage = VMA_MEMORY_USAGE_AUTO, .priority = 1.0f},
-      &r->image, &r->memory, NULL);
+  if (!r) return NULL;
+  if (vmaCreateImage(
+          ctx->allocator,
+          &(VkImageCreateInfo){
+              .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+              .pNext = NULL,
+              .flags = 0,
+              .imageType = VK_IMAGE_TYPE_2D,
+              .format = VK_FORMAT_R8_UNORM,
+              .extent = {width, width, 1},
+              .mipLevels = 1,
+              .arrayLayers = 1,
+              .samples = VK_SAMPLE_COUNT_1_BIT,
+              .tiling = VK_IMAGE_TILING_OPTIMAL,
+              .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+              .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+              .queueFamilyIndexCount = 0,
+              .pQueueFamilyIndices = NULL,
+              .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED},
+          &(VmaAllocationCreateInfo){
+              .flags = 0, .usage = VMA_MEMORY_USAGE_AUTO, .priority = 1.0f},
+          &r->image, &r->memory, NULL) != VK_SUCCESS) {
+    free(r);
+    return NULL;
+  }
 
-  vkResetCommandBuffer(ctx->transfer_cmd, 0);
-  vkBeginCommandBuffer(ctx->transfer_cmd,
-                       &(VkCommandBufferBeginInfo){
-                           .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                           .pNext = NULL,
-                           .flags = 0,
-                           .pInheritanceInfo = NULL});
+  if (!texture_batch_begin(ctx)) {
+    vmaDestroyImage(ctx->allocator, r->image, r->memory);
+    free(r);
+    return NULL;
+  }
+
   vkCmdPipelineBarrier(
-      ctx->transfer_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      g_texture_batch.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1,
       &(VkImageMemoryBarrier){
           .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -631,25 +823,6 @@ texture* create_minimap_texture(tcontext* ctx, int width) {
                                .levelCount = 1,
                                .baseArrayLayer = 0,
                                .layerCount = 1}});
-
-  vkEndCommandBuffer(ctx->transfer_cmd);
-
-  VkResult tex_submit = vkQueueSubmit(
-      ctx->queue, 1,
-      &(VkSubmitInfo){.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                      .pNext = NULL,
-                      .commandBufferCount = 1,
-                      .pCommandBuffers = &ctx->transfer_cmd},
-      ctx->transfer_fence);
-  if (tex_submit != VK_SUCCESS) {
-    return NULL;
-  }
-  VkResult tex_wait =
-      vkWaitForFences(ctx->device, 1, &ctx->transfer_fence, VK_TRUE, 5000000000ULL);
-  if (tex_wait != VK_SUCCESS) {
-    return NULL;
-  }
-  vkResetFences(ctx->device, 1, &ctx->transfer_fence);
 
   vkCreateImageView(
       ctx->device,
@@ -678,6 +851,8 @@ texture* create_minimap_texture(tcontext* ctx, int width) {
 }
 
 void destroy_texture(tcontext* ctx, texture* tex) {
+  if (g_texture_batch.ctx == ctx && g_texture_batch.recording)
+    texture_uploads_flush(ctx);
   vkDestroyImageView(ctx->device, tex->view, NULL);
   vmaDestroyImage(ctx->allocator, tex->image, tex->memory);
 

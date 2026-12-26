@@ -14,9 +14,13 @@ file(GLOB_RECURSE THERMITE_SOURCES CONFIGURE_DEPENDS
 
 # Android-native backend: GameActivity provides the app glue.
 add_compile_definitions(VLITHER_GAMEACTIVITY)
+add_compile_definitions(
+    $<$<CONFIG:Debug>:VLITHER_DEBUG_LOGS=1>
+    $<$<NOT:$<CONFIG:Debug>>:VLITHER_DEBUG_LOGS=0>
+)
 find_package(game-activity REQUIRED CONFIG)
 
-# The SDL window backend is replaced by the Android-native one: filter the
+# The desktop window backend is replaced by the Android-native one: filter the
 # sources before add_library so the static library never contains it.
 list(FILTER THERMITE_SOURCES EXCLUDE REGEX ".*/framework/twindow\\.c$")
 

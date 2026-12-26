@@ -28,6 +28,22 @@ void minimap_float_to_u8(const float* src, uint8_t* dst, int mmsz) {
   }
 }
 
+const vec4s SEST_UV = {0.751708984f, 0.727399554f, 0.121582031f, 0.116350446f};
+const vec4s ONE_EYE_UV = {0.125f, 0.857142857f, 0.0625f, 0.071428571f};
+const vec4s ONE_PUPIL_UV = {0.1875f, 0.928571429f, 0.0625f, 0.071428571f};
+
+void draw_one_eye(bp_renderer* r, float ex, float ey, float px, float py,
+                  float ssc, float gsc, float alpha) {
+  float sz = 29 * ssc * gsc;
+  bp_renderer_push(r, &(bp_instance){{ex - sz / 2, ey - sz / 2, sz, 0},
+                                    ONE_EYE_UV, {1, 1, 1, alpha},
+                                    {sz, sz, 0, 0}, 1.0f});
+  sz = 14 * ssc * gsc;
+  bp_renderer_push(r, &(bp_instance){{px - sz / 2, py - sz / 2, sz, 0},
+                                    ONE_PUPIL_UV, {1, 1, 1, alpha},
+                                    {sz, sz, 0, 0}, 1.0f});
+}
+
 int arp(snake* o, int q, float xx, float yy) {
   if (q < tdarray_length(o->gptz)) {
     int gpo_i = q;
@@ -306,6 +322,7 @@ void redraw(tenv* env) {
         int po_i = pts_len - 1;
 
         lsz *= .5;
+        float swell = (!o->cusk && o->cv == 27) ? .06f : 0;
         float ix1 = 0, iy1 = 0, ix2 = 0, iy2 = 0, ax1 = 0, ay1 = 0, ax2 = 0,
               ay2 = 0;
         int bp = 0;
@@ -698,10 +715,13 @@ void redraw(tenv* env) {
 
                 int cg_id = o->cusk_data[(int)j % o->cusk_len];
 
+                float tsz = lsz;
+                if (swell > 0 && j < 4) tsz *= 1 + (4 - j) * swell;
+
                 bp_renderer_push(usr->r->bpr,
-                                 &(bp_instance){{fix - (gdata->data.gsc * lsz),
-                                                 fiy - (gdata->data.gsc * lsz),
-                                                 gdata->data.gsc * 2 * lsz,
+                                 &(bp_instance){{fix - (gdata->data.gsc * tsz),
+                                                 fiy - (gdata->data.gsc * tsz),
+                                                 gdata->data.gsc * 2 * tsz,
                                                  gdata->data.pba[(int)j]},
                                                 gdata->cg_uvs[cg_id],
                                                 {1, 1, 1, a}});
@@ -744,10 +764,13 @@ void redraw(tenv* env) {
                         ->default_skins[o->cv][1 + ((int)j % default_skin_len)];
                 float se = gdata->worm_effect[(int)j % WORM_EFFECT_LEN];
 
+                float tsz = lsz;
+                if (swell > 0 && j < 4) tsz *= 1 + (4 - j) * swell;
+
                 bp_renderer_push(usr->r->bpr,
-                                 &(bp_instance){{fix - (gdata->data.gsc * lsz),
-                                                 fiy - (gdata->data.gsc * lsz),
-                                                 gdata->data.gsc * 2 * lsz,
+                                 &(bp_instance){{fix - (gdata->data.gsc * tsz),
+                                                 fiy - (gdata->data.gsc * tsz),
+                                                 gdata->data.gsc * 2 * tsz,
                                                  gdata->data.pba[(int)j]},
                                                 gdata->cg_uvs[cg_id],
                                                 {se, se, se, a}});
@@ -1372,70 +1395,176 @@ void redraw(tenv* env) {
         float er = 6;         // o->er
         default_skin_data* dfs = gdata->dfs + ((1 - o->cusk) * (1 + o->cv));
         float pr = dfs->pr;
+        bool slg = !o->cusk && o->cv == 41;
+        if (slg) {
+          ed = 34 * ssc;
+          esp = 14 * ssc;
+          er = 8;
+          pr = 4.5f;
+        }
         float iris_r = er * ssc * gdata->data.gsc;
         float pupil_r = pr * ssc * gdata->data.gsc;
-
-        float ex = cosf(fang) * ed + cosf(fang - PI / 2) * (esp + .5);
-        float ey = sinf(fang) * ed + sinf(fang - PI / 2) * (esp + .5);
 
         float ea = mode->death_effect
                        ? o->alive_amt * o->alive_amt * sqrtf(1 - o->dead_amt)
                        : a;
 
-        bp_renderer_push(
-            usr->r->bpr,
-            &(bp_instance){
-                {(mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc) -
-                     iris_r,
-                 (mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc) -
-                     iris_r,
-                 iris_r * 2, 0},
-                gdata->cg_uvs[BLANK_UV],
-                {dfs->ec.r, dfs->ec.g, dfs->ec.b, ea}});
+        const antenna_skin_data* ant =
+            (!o->cusk && o->cv >= 0 && o->cv < NUM_DEFAULT_SKINS)
+                ? &antenna_skins[o->cv]
+                : NULL;
+        if (ant && ant->bulb_w > 0) {
+          antenna_step(&o->ant, hx, hy, fang, ssc, ant->jc, false, 0.0f);
+          antenna_draw(usr->r->bpr, &o->ant, ant, mww2, mhh2,
+                       gdata->data.view_xx, gdata->data.view_yy,
+                       gdata->data.gsc, ssc, ea);
+        }
 
-        ex = cosf(fang) * ed + cosf(fang + PI / 2) * (esp + .5);
-        ey = sinf(fang) * ed + sinf(fang + PI / 2) * (esp + .5);
+        if (slg) {
+          float ca = cosf(fang);
+          float sa = sinf(fang);
+          float m = ssc * gdata->data.gsc * .25f;
+          float hxs = mww2 + (hx - gdata->data.view_xx) * gdata->data.gsc;
+          float hys = mhh2 + (hy - gdata->data.view_yy) * gdata->data.gsc;
+          float qw = 105 * m;
+          float qh = 88 * m;
+          for (int side = -1; side <= 1; side += 2) {
+            float ox0 =
+                hxs + (ca * 13 +
+                       cosf(fang + side * PI / 2) * (6 * ssc + .5f)) *
+                          gdata->data.gsc;
+            float oy0 =
+                hys + (sa * 13 +
+                       sinf(fang + side * PI / 2) * (6 * ssc + .5f)) *
+                          gdata->data.gsc;
+            float bang = fang + side * .4f;
+            float ccx = ox0 + cosf(bang) * 24.5f * m;
+            float ccy = oy0 + sinf(bang) * 24.5f * m;
+            bp_renderer_push(
+                usr->r->bpr,
+                &(bp_instance){{ccx - qw * .5f, ccy - qh * .5f, qw, bang},
+                               SEST_UV,
+                               {1, 1, 1, ea},
+                               {qw, qh, 0, 0},
+                               1.0f});
+          }
+        }
 
-        bp_renderer_push(
-            usr->r->bpr,
-            &(bp_instance){
-                {(mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc) -
-                     iris_r,
-                 (mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc) -
-                     iris_r,
-                 iris_r * 2, 0},
-                gdata->cg_uvs[BLANK_UV],
-                {dfs->ec.r, dfs->ec.g, dfs->ec.b, ea}});
+        float ex;
+        float ey;
+        bool jelly = !o->cusk && o->cv == 40;
+        bool one_eye = !o->cusk && o->cv == 27;
+        if (one_eye) {
+          float eoa = o->dead_amt == 0 ? 1.0f : sqrtf(1 - o->dead_amt);
+          float eex = mww2 + (hx - gdata->data.view_xx + cosf(fang) * 3 * ssc) *
+                                 gdata->data.gsc;
+          float eey = mhh2 + (hy - gdata->data.view_yy + sinf(fang) * 3 * ssc) *
+                                 gdata->data.gsc;
+          float pex = mww2 + (hx - gdata->data.view_xx +
+                              cosf(fang) * (3.15f * ssc) + o->rex * ssc) *
+                                 gdata->data.gsc;
+          float pey = mhh2 + (hy - gdata->data.view_yy +
+                              sinf(fang) * (3.15f * ssc) + o->rey * ssc) *
+                                 gdata->data.gsc;
+          draw_one_eye(usr->r->bpr, eex, eey, pex, pey, ssc, gdata->data.gsc, eoa);
+        } else if (jelly) {
+          static const vec4s MOUTH_UV = {0.875f, 0.714285714f, 0.125f,
+                                         0.142857143f};
+          float cs = cosf(fang);
+          float sn = sinf(fang);
+          float hxs = mww2 + (hx - gdata->data.view_xx) * gdata->data.gsc;
+          float hys = mhh2 + (hy - gdata->data.view_yy) * gdata->data.gsc;
+          float msz = 130 * 0.16f * ssc * gdata->data.gsc;
+          float mcx = hxs + cs * 5.5f * ssc * gdata->data.gsc +
+                      o->rex * ssc * gdata->data.gsc;
+          float mcy = hys + sn * 5.5f * ssc * gdata->data.gsc +
+                      o->rey * ssc * gdata->data.gsc;
+          bp_renderer_push(
+              usr->r->bpr,
+              &(bp_instance){{mcx - msz / 2, mcy - msz / 2, msz, fang},
+                             MOUTH_UV,
+                             {1, 1, 1, ea},
+                             {0, 0, 0, 0},
+                             1.0f});
+          static const vec4s EYE_UV = {0.0f, 0.857142857f, 0.125f,
+                                       0.142857143f};
+          float k = ssc * 0.25f * gdata->data.gsc;
+          for (int side = -1; side <= 1; side += 2) {
+            float lx = -2.5f * ssc * gdata->data.gsc;
+            float ly = side * 7 * ssc * gdata->data.gsc;
+            float cx = hxs + cs * lx - sn * ly +
+                       o->rex * ssc * gdata->data.gsc;
+            float cy = hys + sn * lx + cs * ly +
+                       o->rey * ssc * gdata->data.gsc;
+            float esz = 48 * k;
+            bp_renderer_push(
+                usr->r->bpr,
+                &(bp_instance){{cx - esz / 2, cy - esz / 2, esz, fang},
+                               EYE_UV,
+                               {1, 1, 1, ea},
+                               {0, 0, 0, 0},
+                               1.0f});
+          }
+        } else {
+          ex = cosf(fang) * ed + cosf(fang - PI / 2) * (esp + .5);
+          ey = sinf(fang) * ed + sinf(fang - PI / 2) * (esp + .5);
 
-        ex = cosf(fang) * (ed + .5) + o->rex * ssc + cosf(fang - PI / 2) * esp;
-        ey = sinf(fang) * (ed + .5) + o->rey * ssc + sinf(fang - PI / 2) * esp;
+          bp_renderer_push(
+              usr->r->bpr,
+              &(bp_instance){
+                  {(mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc) -
+                       iris_r,
+                   (mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc) -
+                       iris_r,
+                   iris_r * 2, 0},
+                  gdata->cg_uvs[BLANK_UV],
+                  {dfs->ec.r, dfs->ec.g, dfs->ec.b, ea}});
 
-        bp_renderer_push(
-            usr->r->bpr,
-            &(bp_instance){
-                {(mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc) -
-                     pupil_r,
-                 (mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc) -
-                     pupil_r,
-                 pupil_r * 2, 0},
-                gdata->cg_uvs[BLANK_UV],
-                {dfs->ppc.r, dfs->ppc.g, dfs->ppc.b, ea}});
+          ex = cosf(fang) * ed + cosf(fang + PI / 2) * (esp + .5);
+          ey = sinf(fang) * ed + sinf(fang + PI / 2) * (esp + .5);
 
-        ex = cosf(fang) * (ed + .5) + o->rex * ssc + cosf(fang + PI / 2) * esp;
-        ey = sinf(fang) * (ed + .5) + o->rey * ssc + sinf(fang + PI / 2) * esp;
+          bp_renderer_push(
+              usr->r->bpr,
+              &(bp_instance){
+                  {(mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc) -
+                       iris_r,
+                   (mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc) -
+                       iris_r,
+                   iris_r * 2, 0},
+                  gdata->cg_uvs[BLANK_UV],
+                  {dfs->ec.r, dfs->ec.g, dfs->ec.b, ea}});
 
-        bp_renderer_push(
-            usr->r->bpr,
-            &(bp_instance){
-                {(mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc) -
-                     pupil_r,
-                 (mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc) -
-                     pupil_r,
-                 pupil_r * 2, 0},
-                gdata->cg_uvs[BLANK_UV],
-                {dfs->ppc.r, dfs->ppc.g, dfs->ppc.b, ea}});
+          ex = cosf(fang) * (ed + .5) + o->rex * ssc + cosf(fang - PI / 2) * esp;
+          ey = sinf(fang) * (ed + .5) + o->rey * ssc + sinf(fang - PI / 2) * esp;
 
-        if (mode->show_accessories && o->accessory < NUM_ACCESSORIES) {
+          bp_renderer_push(
+              usr->r->bpr,
+              &(bp_instance){
+                  {(mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc) -
+                       pupil_r,
+                   (mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc) -
+                       pupil_r,
+                   pupil_r * 2, 0},
+                  gdata->cg_uvs[BLANK_UV],
+                  {dfs->ppc.r, dfs->ppc.g, dfs->ppc.b, ea}});
+
+          ex = cosf(fang) * (ed + .5) + o->rex * ssc + cosf(fang + PI / 2) * esp;
+          ey = sinf(fang) * (ed + .5) + o->rey * ssc + sinf(fang + PI / 2) * esp;
+
+          bp_renderer_push(
+              usr->r->bpr,
+              &(bp_instance){
+                  {(mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc) -
+                       pupil_r,
+                   (mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc) -
+                       pupil_r,
+                   pupil_r * 2, 0},
+                  gdata->cg_uvs[BLANK_UV],
+                  {dfs->ppc.r, dfs->ppc.g, dfs->ppc.b, ea}});
+        }
+
+        if (!one_eye && mode->show_accessories &&
+            o->accessory < NUM_ACCESSORIES) {
           accessory_data* acc = gdata->accessories + o->accessory;
           ex = acc->of * cosf(fang) * ed;
           ey = acc->of * sinf(fang) * ed;
@@ -1446,7 +1575,11 @@ void redraw(tenv* env) {
           bp_renderer_push(
               usr->r->bpr,
               &(bp_instance){
-                  {acx - m, acy - m, m * 2, fang}, acc->uv, {1, 1, 1, ea}});
+                  {acx - m, acy - m, m * 2, fang},
+                  acc->uv,
+                  {1, 1, 1, ea},
+                  {0, 0, 0, 0},
+                  1.0f});
         }
 
         // ex = cosf(fang) * lsz;
@@ -1496,13 +1629,6 @@ void redraw(tenv* env) {
   usr->r->global.bg_opacity = 1;
   usr->r->global.bd_opacity = 0.8f;
   usr->r->global.minimap_data_size = gdata->data.mmsz;
-
-  if (mode->show_crosshair)
-    spr_renderer_push(usr->r->cr,
-                      &(spr_instance){{env->ms->pos[0], env->ms->pos[1],
-                                       usrs->cursor_size, usrs->cursor_size},
-                                      gdata->CURSOR_UV,
-                                      {2, 2, 2, 1}});
 
   usr->r->global.bg_color[0] = usr->r->global.bg_color[1] =
       usr->r->global.bg_color[2] = mode->show_background;

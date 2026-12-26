@@ -19,7 +19,7 @@
 
 
 
-// JNI bridge from the native thread (GameActivity or SDL).
+// JNI bridge from the native thread (GameActivity).
 JNIEnv* tandroid_jni_env(void);
 // Detaches the thread again if tandroid_jni_env had to attach it.
 void tandroid_jni_env_release(JNIEnv* env);
@@ -28,6 +28,7 @@ jobject tandroid_activity(void);
 // Opens the native Android text editor for a settings field (0 nickname,
 // 1 ipv4, 2 skin code).
 void app_open_text_dialog(int field, const char* title, const char* value);
+void app_open_skin_import(void);
 
 // Battery temperature in Celsius (0 when unavailable).
 float app_battery_temperature(void);
@@ -44,21 +45,7 @@ TDEF_USER_DATA({
 
   struct {
     VkDescriptorSet* scene;
-    VkDescriptorSet arrow;
-    VkDescriptorSet joy_base;
-    VkDescriptorSet joy_knob;
-    VkDescriptorSet boost_btn;
-    VkDescriptorSet hotkey_bg;
-    VkDescriptorSet icon_assist;
-    VkDescriptorSet icon_bot;
-    VkDescriptorSet icon_restart;
-    VkDescriptorSet icon_quit;
-    VkDescriptorSet zoom_in;
-    VkDescriptorSet zoom_out;
-    VkDescriptorSet zoom_track;
-    VkDescriptorSet zoom_knob;
-    VkDescriptorSet zoom_bg;
-    VkDescriptorSet globe;
+    VkDescriptorSet ui_atlas;
   } viewport_widget;
 
   game_data gdata;

@@ -144,8 +144,8 @@ void imgui_init(tenv* env) {
 void imgui_prerender(tenv* env) {
   igImplVulkan_NewFrame();
 #ifdef VLITHER_GAMEACTIVITY
-  // No SDL backend on the native Android path: size and pointer input come
-  // straight from the swapchain and the touch fingers.
+  // Native Android path: size and pointer input come straight from the
+  // swapchain and the touch fingers.
   ImGuiIO* io = igGetIO_Nil();
   io->DisplaySize =
       (ImVec2){(float)env->ctx->size[0], (float)env->ctx->size[1]};
@@ -217,6 +217,13 @@ void imgui_render(tenv* env, VkCommandBuffer cmd) {
 
   draw_data->DisplaySize = saved_display;
   draw_data->FramebufferScale = saved_scale;
+}
+
+void imgui_recreate_pipeline(tenv* env) {
+  igImplVulkan_CreateMainPipeline(&(ImGui_ImplVulkan_PipelineInfo){
+      .RenderPass = env->ctx->renderpass,
+      .Subpass = 0,
+      .MSAASamples = VK_SAMPLE_COUNT_1_BIT});
 }
 
 void imgui_destroy() {

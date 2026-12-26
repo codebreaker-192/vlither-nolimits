@@ -2,8 +2,8 @@
 #ifndef TSCANCODE_H_INCLUDED
 #define TSCANCODE_H_INCLUDED
 
-// Scancode values kept identical to the ones SDL used (USB HID usage table)
-// so hotkeys already saved in user.dat keep working after dropping SDL.
+// Scancode values follow the USB HID usage table so hotkeys already saved in
+// user.dat keep working.
 #define TSCANCODE_A 4
 #define TSCANCODE_B 5
 #define TSCANCODE_C 6

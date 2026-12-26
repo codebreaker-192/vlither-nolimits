@@ -57,7 +57,6 @@ int tentry(int argc, char** argv, size_t usr_size) {
 
   env.config.argc = argc;
   env.config.argv = argv;
-  env.config.vsync = false;
   env.config.running = true;
   #ifdef __ANDROID__
   env.config.fullscreen = true;
@@ -66,7 +65,7 @@ int tentry(int argc, char** argv, size_t usr_size) {
 #endif
   env.config.resizable = true;
   env.config.aspect_ratio = 16 / 9.0f;
-  env.config.fif = 2;
+  env.config.fif = 3;
   env.config.title = "app";
   env.usr = malloc(usr_size);
 
@@ -80,7 +79,7 @@ int tentry(int argc, char** argv, size_t usr_size) {
   float requested_hz = 0.0f;
   env.kb = tkeyboard_create(env.wnd);
   env.ms = tmouse_create(env.wnd);
-  if ((env.ctx = tcontext_create(env.wnd, env.config.vsync, env.config.fif)) == NULL) {
+  if ((env.ctx = tcontext_create(env.wnd, env.config.fif)) == NULL) {
     exit(1);
   }
   tinit(&env);
@@ -99,12 +98,15 @@ int tentry(int argc, char** argv, size_t usr_size) {
     // Rebuild the surface or swapchain after a window/surface change.
     if (env.wnd->native_window && env.wnd->_recreate_surface) {
       // Keep the flag on failure so the next frame retries.
-      if (tcontext_recreate_surface(env.ctx, env.wnd, env.config.vsync)) {
+      if (tcontext_recreate_surface(env.ctx, env.wnd)) {
         env.wnd->_recreate_surface = false;
       }
+    } else if (env.wnd->native_window && env.ctx->swapchain_ok &&
+               env.ctx->swapchain_suboptimal) {
+      tcontext_resize(env.ctx, env.wnd->size);
     } else if (env.wnd->native_window && !env.ctx->swapchain_ok &&
                env.ctx->surface != VK_NULL_HANDLE) {
-      tcontext_resize(env.ctx, env.wnd->size, env.config.vsync);
+      tcontext_resize(env.ctx, env.wnd->size);
     }
 #endif
     if (!env.ctx->swapchain_ok) {
@@ -159,20 +161,18 @@ int tentry(int argc, char** argv, size_t usr_size) {
     tkeyboard_update(env.kb);
     tmouse_update(env.ms);
 
-    // In Fifo the compositor paces the loop, so only sleep there when the
-    // chosen Hz is below the panel (battery saving); at max it is a no-op.
-    float panel_hz = twindow_get_refresh_rate(env.wnd);
-    // Keep the display rate hint in sync with the effective cap: menus cap
-    // themselves to 60 Hz inside trender, applied on the next iteration.
-    float target_hz = panel_hz;
-    if (env.config.frame_limit && env.config.frame_limit_hz > 0)
-      target_hz = (float)env.config.frame_limit_hz;
+    float target_hz = (float)env.config.frame_limit_hz;
+    if (!env.config.frame_limit || target_hz <= 0.0f)
+      target_hz = twindow_get_max_refresh_rate(env.wnd);
     if (target_hz > 0.0f && target_hz != requested_hz) {
       twindow_request_frame_rate(env.wnd, target_hz);
       requested_hz = target_hz;
     }
     tprof_frame_end();
   }
+#ifdef VLITHER_GAMEACTIVITY
+  tentry_android_finish();
+#endif
   tcontext_discard_image(env.ctx);
   tcontext_wait_idle(env.ctx);
 

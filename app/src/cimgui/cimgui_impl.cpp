@@ -26,6 +26,10 @@ CIMGUI_API void igImplVulkan_RenderDrawData(ImDrawData* draw_data,VkCommandBuffe
 {
 	ImGui_ImplVulkan_RenderDrawData(draw_data, command_buffer, pipeline);
 }
+CIMGUI_API void igImplVulkan_CreateMainPipeline(const ImGui_ImplVulkan_PipelineInfo* info)
+{
+	ImGui_ImplVulkan_CreateMainPipeline(info);
+}
 CIMGUI_API void igImplVulkan_UpdateTexture(ImTextureData* tex)
 {
 	ImGui_ImplVulkan_UpdateTexture(tex);

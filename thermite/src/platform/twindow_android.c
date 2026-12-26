@@ -1,4 +1,4 @@
-// Android platform backend for the GameActivity migration.
+// Android platform backend (GameActivity).
 // Compiled only when VLITHER_GAMEACTIVITY is ON (see android/app/jni/CMakeLists.txt).
 #include "../framework/twindow.h"
 #include "../core/tenv.h"
@@ -15,8 +15,12 @@
 #include <dlfcn.h>
 #include <jni.h>
 
+#if VLITHER_DEBUG_LOGS
 #define VLOG(...) \
   __android_log_print(ANDROID_LOG_INFO, "Vlither", __VA_ARGS__)
+#else
+#define VLOG(...) ((void)0)
+#endif
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +32,11 @@
 extern struct android_app* g_android_app;
 
 static bool _key_down[TSCANCODE_COUNT];
+
+static float _activity_float_method(const char* name, float fallback);
+static void _activity_void_float_method(const char* name, float arg);
+static void _refresh_display_rates(twindow* wnd);
+static void _apply_frame_rate(twindow* wnd, float frame_rate);
 
 static void _set_size(twindow* wnd, struct android_app* app) {
   if (!app->window) return;
@@ -49,6 +58,9 @@ static void _app_cmd(struct android_app* app, int32_t cmd) {
       if (app->window) {
         wnd->native_window = app->window;
         _set_size(wnd, app);
+        _refresh_display_rates(wnd);
+        if (wnd->requested_frame_rate > 0.0f)
+          _apply_frame_rate(wnd, wnd->requested_frame_rate);
         wnd->_recreate_surface = true;
         VLOG("INIT_WINDOW window=%p size=%dx%d", app->window, wnd->size[0],
              wnd->size[1]);
@@ -69,11 +81,15 @@ static void _app_cmd(struct android_app* app, int32_t cmd) {
       if (app->window) {
         int ow = wnd->size[0], oh = wnd->size[1];
         _set_size(wnd, app);
+        _refresh_display_rates(wnd);
         VLOG("WINDOW_RESIZED/CONFIG %dx%d -> %dx%d", ow, oh, wnd->size[0],
              wnd->size[1]);
       }
       break;
     case APP_CMD_GAINED_FOCUS:
+      _refresh_display_rates(wnd);
+      if (wnd->native_window && wnd->requested_frame_rate > 0.0f)
+        _apply_frame_rate(wnd, wnd->requested_frame_rate);
       VLOG("GAINED_FOCUS");
       break;
     case APP_CMD_LOST_FOCUS:
@@ -88,7 +104,7 @@ static void _app_cmd(struct android_app* app, int32_t cmd) {
   }
 }
 
-// Mirrors the SDL finger model: every pointer is a tFinger with its id.
+// Every pointer is a tFinger with its id.
 static void _finger_event(twindow* wnd, int64_t id, bool down, float x,
                           float y) {
   tmouse* ms = wnd->env->ms;
@@ -358,15 +374,16 @@ twindow* twindow_create(tenv* env, trender_func render_func,
   }
   wnd->native_window = g_android_app->window;
   _set_size(wnd, g_android_app);
-  wnd->refresh_rate = _activity_float_method("getDisplayRefreshRate", 60.0f);
-  wnd->max_refresh_rate =
-      _activity_float_method("getDisplayMaxRefreshRate", wnd->refresh_rate);
+  _refresh_display_rates(wnd);
   VLOG("display refresh rate: %.1f Hz (max %.1f)", wnd->refresh_rate,
        wnd->max_refresh_rate);
   return wnd;
 }
 
 void twindow_poll_events(twindow* window) {
+  if (window->_last_rate_refresh_ns == 0 ||
+      ttime_ns() - window->_last_rate_refresh_ns >= 1000000000ULL)
+    _refresh_display_rates(window);
   int events;
   struct android_poll_source* source;
   while (ALooper_pollOnce(0, NULL, &events, (void**)&source) >= 0) {
@@ -425,11 +442,16 @@ float twindow_get_max_refresh_rate(twindow* window) {
 
 typedef int32_t (*t_set_frame_rate)(ANativeWindow*, float, int8_t);
 
-void twindow_request_frame_rate(twindow* window, float frame_rate) {
-  if (!window || !window->native_window || frame_rate <= 0.0f) return;
-  // ANativeWindow_setFrameRate is API 30+: resolve it at runtime so the app
-  // still runs on older devices. Hinting the rate lets the panel drop from
-  // its maximum when we only need e.g. 60 Hz.
+static void _refresh_display_rates(twindow* wnd) {
+  if (!wnd) return;
+  wnd->refresh_rate = _activity_float_method("getDisplayRefreshRate", 60.0f);
+  wnd->max_refresh_rate =
+      _activity_float_method("getDisplayMaxRefreshRate", wnd->refresh_rate);
+  wnd->_last_rate_refresh_ns = ttime_ns();
+}
+
+static void _apply_frame_rate(twindow* wnd, float frame_rate) {
+  if (!wnd || !wnd->native_window || frame_rate <= 0.0f) return;
   static t_set_frame_rate set_frame_rate = NULL;
   static bool resolved = false;
   if (!resolved) {
@@ -442,10 +464,16 @@ void twindow_request_frame_rate(twindow* window, float frame_rate) {
     }
   }
   if (set_frame_rate) {
-    set_frame_rate((ANativeWindow*)window->native_window, frame_rate,
+    set_frame_rate((ANativeWindow*)wnd->native_window, frame_rate,
                    ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);
   }
   _activity_void_float_method("setPreferredDisplayRate", frame_rate);
+}
+
+void twindow_request_frame_rate(twindow* window, float frame_rate) {
+  if (!window || frame_rate <= 0.0f) return;
+  window->requested_frame_rate = frame_rate;
+  _apply_frame_rate(window, frame_rate);
 }
 
 // All distinct refresh modes the display supports, ascending.
@@ -488,6 +516,12 @@ int twindow_get_supported_refresh_rates(twindow* window, float* out,
 }
 
 
-void twindow_destroy(twindow* window) { free(window); }
+void twindow_destroy(twindow* window) {
+  if (g_android_app) {
+    g_android_app->onAppCmd = NULL;
+    g_android_app->userData = NULL;
+  }
+  free(window);
+}
 
 #endif

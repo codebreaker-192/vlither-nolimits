@@ -19,10 +19,8 @@ typedef struct tenv {
     int argc;
     char** argv;
     bool running;
-    bool vsync;
     bool frame_limit;
     int frame_limit_hz;  // 0 = panel max
-    int extra_swapchain_images;  // beyond the surface minimum
     bool fullscreen;
     bool resizable;
     float aspect_ratio;

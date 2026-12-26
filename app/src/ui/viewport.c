@@ -12,81 +12,12 @@ void ui_viewport_init(tenv* env) {
         usr->r->linear_sampler, usr->r->images[i].color_view_alpha,
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-  usr->r->arrow_tex =
-      create_mipmap_texture(ctx, "app/res/textures/arrow_right.png");
-  usr->r->hotkey_bg_tex =
-      create_mipmap_texture(ctx, "app/res/textures/hotkey_bg.png");
-  usr->r->zoom_in_tex =
-      create_mipmap_texture(ctx, "app/res/textures/zoom_in_plus.png");
-  usr->r->zoom_out_tex =
-      create_mipmap_texture(ctx, "app/res/textures/zoom_out_minus.png");
-  usr->r->zoom_track_tex =
-      create_mipmap_texture(ctx, "app/res/textures/zoom_bg_track.png");
-  usr->r->zoom_knob_tex =
-      create_mipmap_texture(ctx, "app/res/textures/zoom_knob.png");
-  usr->r->zoom_bg_tex =
-      create_mipmap_texture(ctx, "app/res/textures/zoom_bg_button.png");
-  static const char* icon_paths[4] = {
-      "app/res/textures/icon_assist.png", "app/res/textures/icon_bot.png",
-      "app/res/textures/icon_restart.png", "app/res/textures/icon_quit.png"};
-  for (int i = 0; i < 4; i++)
-    usr->r->icon_tex[i] = create_mipmap_texture(ctx, icon_paths[i]);
-  usr->r->joy_base_tex =
-      create_mipmap_texture(ctx, "app/res/textures/new_joystick_base.png");
-  usr->r->joy_knob_tex =
-      create_mipmap_texture(ctx, "app/res/textures/joystick_knob.png");
-  usr->viewport_widget.arrow = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->arrow_tex->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->viewport_widget.joy_base = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->joy_base_tex->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->viewport_widget.joy_knob = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->joy_knob_tex->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->r->boost_tex =
-      create_mipmap_texture(ctx, "app/res/textures/boost_button.png");
-  usr->viewport_widget.boost_btn = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->boost_tex->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->viewport_widget.hotkey_bg = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->hotkey_bg_tex->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->viewport_widget.icon_assist = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->icon_tex[0]->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->viewport_widget.icon_bot = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->icon_tex[1]->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->viewport_widget.icon_restart = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->icon_tex[2]->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->viewport_widget.icon_quit = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->icon_tex[3]->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->viewport_widget.zoom_in = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->zoom_in_tex->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->viewport_widget.zoom_out = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->zoom_out_tex->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->viewport_widget.zoom_track = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->zoom_track_tex->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->viewport_widget.zoom_knob = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->zoom_knob_tex->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  usr->viewport_widget.zoom_bg = igImplVulkan_AddTexture(
-      usr->r->linear_sampler, usr->r->zoom_bg_tex->view,
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  // Server button icon: ASTC only, so keep the text fallback when the
-  // platform cannot sample it.
-  usr->r->globe_tex =
-      create_mipmap_texture(ctx, "app/res/textures/globe_icon_bold.png");
-  usr->viewport_widget.globe =
-      usr->r->globe_tex
+  usr->r->ui_atlas_tex =
+      create_mipmap_texture(ctx, "app/res/textures/tex_ui_atlas.png");
+  usr->viewport_widget.ui_atlas =
+      usr->r->ui_atlas_tex
           ? igImplVulkan_AddTexture(usr->r->linear_sampler,
-                                    usr->r->globe_tex->view,
+                                    usr->r->ui_atlas_tex->view,
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
           : VK_NULL_HANDLE;
 }

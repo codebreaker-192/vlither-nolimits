@@ -68,12 +68,12 @@ static bool draw_card(tenv* env, const pinged_server* server, ImVec2 size,
     background = (ImVec4){0.11f, 0.12f, 0.16f, 1.0f};
   else if (hovered)
     background = (ImVec4){0.22f, 0.24f, 0.34f, 1.0f};
-  if (selected) background = (ImVec4){0.13f, 0.27f, 0.20f, 1.0f};
+  if (selected) background = (ImVec4){0.20f, 0.18f, 0.33f, 1.0f};
   ImVec2 end = {pos.x + size.x, pos.y + size.y};
   ImDrawList_AddRectFilled(draw_list, pos, end,
                           igGetColorU32_Vec4(background), rounding,
                           ImDrawFlags_None);
-  ImVec4 border = selected ? (ImVec4){0.168f, 0.668f, 0.375f, 1.0f}
+  ImVec4 border = selected ? (ImVec4){0.297f, 0.265f, 0.484f, 1.0f}
                            : (ImVec4){0.32f, 0.35f, 0.45f, 1.0f};
   ImDrawList_AddRect(draw_list, pos, end, igGetColorU32_Vec4(border), rounding,
                      ImDrawFlags_None, selected ? 2.0f * scale : 1.0f * scale);
@@ -115,7 +115,7 @@ static bool draw_card(tenv* env, const pinged_server* server, ImVec2 size,
             ms_text_color);
 
   igPopID();
-  return clicked && server->state == PING_OK;
+  return clicked && server->state != PING_DEAD;
 }
 
 static void select_server(tenv* env, const pinged_server* server) {
@@ -134,11 +134,11 @@ static void select_server(tenv* env, const pinged_server* server) {
 static bool tab_button(const char* label, bool active, float height) {
   if (active) {
     igPushStyleColor_Vec4(ImGuiCol_Button,
-                          (ImVec4){0.168f, 0.668f, 0.375f, 1.0f});
+                          (ImVec4){0.297f, 0.265f, 0.484f, 1.0f});
     igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,
-                          (ImVec4){0.20f, 0.75f, 0.43f, 1.0f});
+                          (ImVec4){0.36f, 0.32f, 0.58f, 1.0f});
     igPushStyleColor_Vec4(ImGuiCol_ButtonActive,
-                          (ImVec4){0.13f, 0.55f, 0.30f, 1.0f});
+                          (ImVec4){0.24f, 0.21f, 0.40f, 1.0f});
   }
   bool clicked = igButton(label, (ImVec2){0, height});
   if (active) igPopStyleColor(3);
@@ -163,10 +163,10 @@ static bool server_goes_before(const pinged_server* a,
 static void draw_grid(tenv* env, bool dome) {
   tuser_data* usr = env->usr;
 
-  pinged_server servers[256];
+  pinged_server servers[512];
   int count = 0;
   int total = server_ping_total(dome);
-  for (int i = 0; i < total; i++) {
+  for (int i = 0; i < total && count < 512; i++) {
     pinged_server server;
     if (server_ping_get(dome, i, &server)) servers[count++] = server;
   }

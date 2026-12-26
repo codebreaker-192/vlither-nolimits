@@ -4,8 +4,9 @@
 #include "tscancode.h"
 #include <cglm/struct.h>
 #include <stdbool.h>
+#include <stdint.h>
 
-// GLFW compatibility mappings for app/src
+// Compatibility aliases for app/src
 
 
 
@@ -58,14 +59,18 @@ typedef struct tenv tenv;
 typedef void (*trender_func)(tenv* env);
 typedef void (*tresize_func)(tenv* env);
 
+#ifndef VLITHER_DEBUG_LOGS
+#define VLITHER_DEBUG_LOGS 0
+#endif
+
 // Diagnostic: input age / touch-to-present logging.
 #ifndef TOUCH_LATENCY_LOG
-#define TOUCH_LATENCY_LOG 1
+#define TOUCH_LATENCY_LOG VLITHER_DEBUG_LOGS
 #endif
 
 typedef struct twindow {
 #ifdef __ANDROID__
-  // GameActivity migration fields (see thermite/src/platform).
+  // Android platform fields (see thermite/src/platform).
   void* native_window;
 #endif
   ivec2 size;
@@ -73,6 +78,8 @@ typedef struct twindow {
   ivec2 lpos;
   float refresh_rate;
   float max_refresh_rate;
+  float requested_frame_rate;
+  uint64_t _last_rate_refresh_ns;
   trender_func _render_func;
   tresize_func _resize_func;
   tenv* env;
@@ -80,11 +87,11 @@ typedef struct twindow {
   bool _closed;
 } twindow;
 
-// Writable app data directory (SDL pref path, or the Android app data dir
-// when running on GameActivity). Free with tfree_file.
+// Writable app data directory (the Android app data dir on GameActivity).
+// Free with tfree_file.
 char* tget_pref_path(const char* org, const char* app);
 // File helpers that also work on the native Android path (assets and data
-// dir without SDLActivity). Free loaded data with tfree_file.
+// dir). Free loaded data with tfree_file.
 void* tload_file(const char* path, size_t* size);
 bool tsave_file(const char* path, const void* data, size_t size);
 void tfree_file(void* data);

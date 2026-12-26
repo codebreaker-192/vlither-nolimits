@@ -10,7 +10,9 @@
 #include "ui_overlay.h"
 
 #ifdef __ANDROID__
+#if VLITHER_DEBUG_LOGS
 #include <android/log.h>
+#endif
 #endif
 
 void game_loop(tenv* env) {
@@ -27,7 +29,7 @@ void game_loop(tenv* env) {
       usr->r->global.bd_opacity = 0;
       usr->r->global.minimap_opacity = 0;
 
-      if (glfwGetTime() > TIMEOUT) {
+      if (gdata->connection && glfwGetTime() > TIMEOUT) {
         gdata->connection->is_closing = true;
       }
 
@@ -43,7 +45,7 @@ void game_loop(tenv* env) {
                     NULL);
       igPopStyleColor(1);
 
-      if (gdata->closed) {
+      if (gdata->closed || !gdata->connection) {
         gdata->conn = DISCONNECTED;
         gdata->closed = false;
       }
@@ -101,7 +103,7 @@ void game_loop(tenv* env) {
         gdata->closed = false;
       }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && VLITHER_DEBUG_LOGS
       // Cheap covariate for captures: BattleDome is not reproducible.
       static int entity_window;
       if (++entity_window >= 240) {

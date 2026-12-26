@@ -41,19 +41,9 @@ typedef struct renderer {
   } global;
 
   texture* tex_atlas;
+  texture* tex_sprites;
   texture* bg_tex;
-  texture* arrow_tex;
-  texture* joy_base_tex;
-  texture* joy_knob_tex;
-  texture* boost_tex;
-  texture* hotkey_bg_tex;
-  texture* icon_tex[4];  // assist, bot, restart, quit
-  texture* zoom_in_tex;
-  texture* zoom_out_tex;
-  texture* zoom_track_tex;
-  texture* zoom_knob_tex;
-  texture* zoom_bg_tex;
-  texture* globe_tex;
+  texture* ui_atlas_tex;
 
   VkSampler linear_sampler;
   VkSampler nearest_sampler;
@@ -85,6 +75,7 @@ void renderer_render_cursor(renderer* r, tcontext* ctx);
 void renderer_destroy(renderer* r, tcontext* ctx);
 void renderer_resize(renderer* r, tcontext* ctx, ivec2 size);
 void renderer_clear_instances(renderer* r);
+void renderer_recreate_cursor_pipeline(renderer* r, tcontext* ctx);
 
 
 #endif

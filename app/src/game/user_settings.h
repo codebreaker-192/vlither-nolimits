@@ -18,7 +18,6 @@ typedef struct gameplay_mode {
   bool food_flicker;
   bool food_float;
   bool uniform_food_color;
-  bool show_crosshair;
   bool show_boost;
   bool show_shadows;
   bool show_background;
@@ -91,7 +90,7 @@ typedef struct user_settings {
   int minimap_size;
   bool restart_rc;
   bool quit_mc;
-  bool vsync;
+  bool vsync;  // legacy, ignored: FIFO is the only present mode
   int control_mode;  // Android: 0 classic, 1 joystick, 2 arrow
   int zoom_mode;     // Android: 0 slider, 1 buttons, 2 pinch
   bool frame_limit;
@@ -113,8 +112,8 @@ typedef struct user_settings {
   // Appended in 2.6.2: save a cropped game-only photo on each kill.
   bool save_kill_photos;
   int kill_photo_format;  // 0 PNG, 1 JPEG
-  int frames_in_flight;   // 1..3, applied on next launch
-  int extra_swapchain_images;  // 0..2 over the surface minimum
+  int frames_in_flight;   // 2..3, applied immediately
+  int extra_swapchain_images;  // legacy, ignored
   int frame_limit_hz;         // frame limiter target, 0 = panel max
   int kill_photo_aspect;      // 0 1:1, 1 16:9, 2 20:9, 3 19.5:9, 4 16:10, 5 4:3, 6 3:2
 } user_settings;

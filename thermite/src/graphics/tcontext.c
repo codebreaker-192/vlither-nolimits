@@ -4,8 +4,12 @@
 #include <android/log.h>
 #include <android/native_window.h>
 #include <vulkan/vulkan_android.h>
+#if VLITHER_DEBUG_LOGS
 #define VKLOG(...) \
   __android_log_print(ANDROID_LOG_INFO, "VlitherVK", __VA_ARGS__)
+#else
+#define VKLOG(...) ((void)0)
+#endif
 #else
 #define VKLOG(...) ((void)0)
 #endif
@@ -37,6 +41,46 @@ static int _tcontext_transform_degrees(VkSurfaceTransformFlagBitsKHR transform) 
   }
 }
 
+static bool _tcontext_refresh_surface_format(tcontext* context) {
+  uint32_t format_count = 0;
+  vkGetPhysicalDeviceSurfaceFormatsKHR(context->ph_device, context->surface,
+                                       &format_count, NULL);
+  if (format_count == 0) return false;
+  VkSurfaceFormatKHR* formats = malloc(format_count * sizeof(*formats));
+  if (!formats) return false;
+  VkResult result = vkGetPhysicalDeviceSurfaceFormatsKHR(
+      context->ph_device, context->surface, &format_count, formats);
+  if (result != VK_SUCCESS) {
+    free(formats);
+    return false;
+  }
+  bool current_supported = false;
+  for (uint32_t i = 0; i < format_count; i++) {
+    if (formats[i].format == context->surface_format.format &&
+        formats[i].colorSpace == context->surface_format.colorSpace) {
+      current_supported = true;
+      break;
+    }
+  }
+  VkSurfaceFormatKHR selected = context->surface_format;
+  if (!current_supported) {
+    selected = formats[0];
+    for (uint32_t i = 0; i < format_count; i++) {
+      if (formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR &&
+          (formats[i].format == VK_FORMAT_R8G8B8A8_UNORM ||
+           formats[i].format == VK_FORMAT_B8G8R8A8_UNORM)) {
+        selected = formats[i];
+        break;
+      }
+    }
+  }
+  free(formats);
+  bool changed = selected.format != context->surface_format.format ||
+                 selected.colorSpace != context->surface_format.colorSpace;
+  if (changed) context->surface_format = selected;
+  return changed;
+}
+
 
 void _tcontext_create_instance(tcontext* context) {
 #ifdef VLITHER_GAMEACTIVITY
@@ -47,6 +91,7 @@ void _tcontext_create_instance(tcontext* context) {
   // Validation layers are not shipped on every device: enable them only when
   // the loader actually exposes them (TEST-008), so a normal APK pays nothing.
   bool validation = false;
+#if VLITHER_DEBUG_LOGS
   uint32_t layer_count = 0;
   if (vkEnumerateInstanceLayerProperties(&layer_count, NULL) == VK_SUCCESS &&
       layer_count > 0) {
@@ -60,6 +105,7 @@ void _tcontext_create_instance(tcontext* context) {
     }
     free(layers);
   }
+#endif
 
   vkCreateInstance(
       &(VkInstanceCreateInfo){
@@ -75,7 +121,11 @@ void _tcontext_create_instance(tcontext* context) {
                                    .engineVersion = 1,
                                    .apiVersion = VK_API_VERSION_1_0},
           .enabledLayerCount = validation ? 1 : 0,
+#if VLITHER_DEBUG_LOGS
           .ppEnabledLayerNames = (const char*[]){"VK_LAYER_KHRONOS_validation"},
+#else
+          .ppEnabledLayerNames = NULL,
+#endif
           .enabledExtensionCount = instance_ext_count,
           .ppEnabledExtensionNames = instance_ext_names},
       NULL, &context->instance);
@@ -286,7 +336,7 @@ void _tcontext_create_device(tcontext* context) {
   vkGetDeviceQueue(context->device, context->queue_family, 0, &context->queue);
 }
 
-bool _tcontext_create_swapchain(tcontext* context, bool vsync) {
+bool _tcontext_create_swapchain(tcontext* context) {
   VkSurfaceCapabilitiesKHR capabilities;
   vkGetPhysicalDeviceSurfaceCapabilitiesKHR(context->ph_device,
                                             context->surface, &capabilities);
@@ -316,20 +366,15 @@ bool _tcontext_create_swapchain(tcontext* context, bool vsync) {
   context->size[0] = (int)extent.width;
   context->size[1] = (int)extent.height;
 
-  // FIFO is the only present mode: the compositor paces the app.
-  (void)vsync;
-
   {
-    // User-tunable extra images. More images let the CPU run further ahead
-    // (more latency); fewer reduce it.
-    int extra = context->window->env->config.extra_swapchain_images;
-    if (extra < 0) extra = 0;
-    if (extra > 4) extra = 4;
-    context->min_image_count = capabilities.minImageCount + extra;
+    uint32_t min_images = capabilities.minImageCount;
+    if ((uint32_t)context->fif > min_images)
+      min_images = (uint32_t)context->fif;
     if (capabilities.maxImageCount > 0 &&
-        context->min_image_count > capabilities.maxImageCount) {
-      context->min_image_count = capabilities.maxImageCount;
+        min_images > capabilities.maxImageCount) {
+      min_images = capabilities.maxImageCount;
     }
+    context->min_image_count = min_images;
   }
 
   // Logical size is the app's orientation (context->size). If the surface is
@@ -409,14 +454,13 @@ bool _tcontext_create_swapchain(tcontext* context, bool vsync) {
   VKLOG("swapchain: currentExtent=%ux%u currentTransform=0x%x "
         "preTransform=0x%x extent=%ux%u swapchainExtent=%ux%u preRotate=%d "
         "surfaceMin=%u surfaceMax=%u "
-        "minImageCount=%u fif=%d extra=%d gpu=0x%x mode=%s result=%d",
+        "minImageCount=%u fif=%d gpu=0x%x mode=%s result=%d",
         capabilities.currentExtent.width, capabilities.currentExtent.height,
         capabilities.currentTransform, pre_transform, extent.width,
         extent.height, context->swapchain_size[0], context->swapchain_size[1],
         context->pre_rotate_degrees, capabilities.minImageCount,
         capabilities.maxImageCount, context->min_image_count, context->fif,
-        context->window->env->config.extra_swapchain_images, context->gpu_vendor,
-        "FIFO", result);
+        context->gpu_vendor, "FIFO", result);
   if (result != VK_SUCCESS) {
     context->swapchain = VK_NULL_HANDLE;
     context->swapchain_ok = false;
@@ -701,7 +745,7 @@ void _tcontext_create_descriptor_pool(tcontext* context) {
       NULL, &context->descriptor_pool);
 }
 
-tcontext* tcontext_create(twindow* window, bool vsync, int fif) {
+tcontext* tcontext_create(twindow* window, int fif) {
   tcontext* context = malloc(sizeof(tcontext));
   context->window = window;
   context->fif_capacity = TCONTEXT_MAX_FIF;
@@ -711,10 +755,13 @@ tcontext* tcontext_create(twindow* window, bool vsync, int fif) {
   context->swapchain = VK_NULL_HANDLE;
   context->old_swapchain = VK_NULL_HANDLE;
   context->swapchain_ok = false;
+  context->swapchain_suboptimal = false;
   context->current_frame = 0;
   context->image_acquired = false;
   context->pre_present_hook = NULL;
   context->pre_present_userdata = NULL;
+  context->renderpass_changed_hook = NULL;
+  context->renderpass_changed_userdata = NULL;
 
   _tcontext_create_instance(context);
   _tcontext_create_surface(context, window);
@@ -723,7 +770,7 @@ tcontext* tcontext_create(twindow* window, bool vsync, int fif) {
     return NULL;
   }
   _tcontext_create_device(context);
-  if (!_tcontext_create_swapchain(context, vsync)) {
+  if (!_tcontext_create_swapchain(context)) {
     vkDestroyDevice(context->device, NULL);
     vkDestroySurfaceKHR(context->instance, context->surface, NULL);
     vkDestroyInstance(context->instance, NULL);
@@ -757,7 +804,30 @@ static void _tcontext_reset_present_semaphore(tcontext* context,
   }
 }
 
-void tcontext_resize(tcontext* context, const ivec2 size, bool vsync) {
+static void _tcontext_destroy_render_completes(tcontext* context,
+                                                uint32_t count) {
+  if (!context->render_completes) return;
+  for (uint32_t i = 0; i < count; i++) {
+    vkDestroySemaphore(context->device, context->render_completes[i], NULL);
+  }
+  free(context->render_completes);
+  context->render_completes = NULL;
+}
+
+static void _tcontext_create_render_completes(tcontext* context) {
+  context->render_completes =
+      malloc(context->image_count * sizeof(VkSemaphore));
+  for (uint32_t i = 0; i < context->image_count; i++) {
+    vkCreateSemaphore(context->device,
+                      &(VkSemaphoreCreateInfo){
+                          .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                          .pNext = NULL,
+                          .flags = 0},
+                      NULL, &context->render_completes[i]);
+  }
+}
+
+void tcontext_resize(tcontext* context, const ivec2 size) {
   (void)size;
   if (context->image_acquired) {
     context->image_acquired = false;
@@ -779,7 +849,7 @@ void tcontext_resize(tcontext* context, const ivec2 size, bool vsync) {
     context->swapchain_frames = NULL;
   }
 
-  bool ok = _tcontext_create_swapchain(context, vsync);
+  bool ok = _tcontext_create_swapchain(context);
   if (context->old_swapchain != VK_NULL_HANDLE) {
     vkDestroySwapchainKHR(context->device, context->old_swapchain, NULL);
     context->old_swapchain = VK_NULL_HANDLE;
@@ -787,28 +857,14 @@ void tcontext_resize(tcontext* context, const ivec2 size, bool vsync) {
   if (!ok) return;
   _tcontext_create_views(context);
 
-  if (context->image_count != old_image_count) {
-    for (uint32_t i = 0; i < old_image_count; i++) {
-      vkDestroySemaphore(context->device, context->render_completes[i], NULL);
-    }
-    free(context->render_completes);
-    context->render_completes =
-        malloc(context->image_count * sizeof(VkSemaphore));
-    for (uint32_t i = 0; i < context->image_count; i++) {
-      vkCreateSemaphore(context->device,
-                        &(VkSemaphoreCreateInfo){
-                            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-                            .pNext = NULL,
-                            .flags = 0},
-                        NULL, &context->render_completes[i]);
-    }
-  }
+  _tcontext_destroy_render_completes(context, old_image_count);
+  _tcontext_create_render_completes(context);
 
   context->swapchain_ok = true;
+  context->swapchain_suboptimal = false;
 }
 
-bool tcontext_recreate_surface(tcontext* context, twindow* window,
-                               bool vsync) {
+bool tcontext_recreate_surface(tcontext* context, twindow* window) {
   if (!context || !window || !window->native_window) return false;
   void* native_window = window->native_window;
   if (!native_window) {
@@ -857,27 +913,42 @@ bool tcontext_recreate_surface(tcontext* context, twindow* window,
     return false;
   }
 
-  if (!_tcontext_create_swapchain(context, vsync)) return false;
-  _tcontext_create_views(context);
+  VkSurfaceFormatKHR old_format = context->surface_format;
+  bool format_changed = _tcontext_refresh_surface_format(context);
+  if (!_tcontext_create_swapchain(context)) {
+    context->surface_format = old_format;
+    return false;
+  }
 
-  if (context->image_count != old_image_count) {
-    for (uint32_t i = 0; i < old_image_count; i++) {
-      vkDestroySemaphore(context->device, context->render_completes[i], NULL);
-    }
-    free(context->render_completes);
-    context->render_completes =
-        malloc(context->image_count * sizeof(VkSemaphore));
-    for (uint32_t i = 0; i < context->image_count; i++) {
-      vkCreateSemaphore(context->device,
-                        &(VkSemaphoreCreateInfo){
-                            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-                            .pNext = NULL,
-                            .flags = 0},
-                        NULL, &context->render_completes[i]);
+  VkRenderPass old_renderpass = VK_NULL_HANDLE;
+  if (format_changed) {
+    old_renderpass = context->renderpass;
+    context->renderpass = VK_NULL_HANDLE;
+    _tcontext_create_renderpass(context);
+    if (context->renderpass == VK_NULL_HANDLE) {
+      context->renderpass = old_renderpass;
+      context->surface_format = old_format;
+      vkDestroySwapchainKHR(context->device, context->swapchain, NULL);
+      context->swapchain = VK_NULL_HANDLE;
+      context->swapchain_ok = false;
+      return false;
     }
   }
 
+  _tcontext_create_views(context);
+
+  _tcontext_destroy_render_completes(context, old_image_count);
+  _tcontext_create_render_completes(context);
+
+  if (format_changed) {
+    if (context->renderpass_changed_hook)
+      context->renderpass_changed_hook(context->renderpass_changed_userdata);
+    if (old_renderpass != VK_NULL_HANDLE)
+      vkDestroyRenderPass(context->device, old_renderpass, NULL);
+  }
+
   context->swapchain_ok = true;
+  context->swapchain_suboptimal = false;
   return true;
 }
 
@@ -913,6 +984,7 @@ bool tcontext_acquire_image(tcontext* context) {
   if (r == VK_TIMEOUT) {
     return false;
   }
+  if (r == VK_SUBOPTIMAL_KHR) context->swapchain_suboptimal = true;
   if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
     VKLOG("acquire failed: %d", r);
     context->swapchain_ok = false;
@@ -993,6 +1065,8 @@ void tcontext_discard_image(tcontext* context) {
   } else if (r == VK_ERROR_SURFACE_LOST_KHR) {
     context->window->_recreate_surface = true;
     context->swapchain_ok = false;
+  } else if (r == VK_SUBOPTIMAL_KHR) {
+    context->swapchain_suboptimal = true;
   }
   context->current_frame = (context->current_frame + 1) % context->fif;
 }
@@ -1119,7 +1193,10 @@ void tcontext_end(tcontext* context) {
     VKLOG("present: SURFACE_LOST");
     context->window->_recreate_surface = true;
     context->swapchain_ok = false;
-  } else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+  } else if (r == VK_SUBOPTIMAL_KHR) {
+    VKLOG("present: SUBOPTIMAL");
+    context->swapchain_suboptimal = true;
+  } else if (r != VK_SUCCESS) {
     VKLOG("present failed: %d", r);
   }
   context->present_count++;
@@ -1143,9 +1220,15 @@ void tcontext_set_fif(tcontext* context, int fif) {
     context->frames[i].frame_waited = false;
   context->fif = fif;
   context->current_frame = 0;
+  if (context->swapchain_ok &&
+      context->image_count < (uint32_t)context->fif) {
+    tcontext_resize(context, context->size);
+  }
 }
 
 void tcontext_destroy(tcontext* context) {
+  if (!context) return;
+  if (context->device) vkDeviceWaitIdle(context->device);
   _tcontext_save_pipeline_cache(context);
   vkDestroyPipelineCache(context->device, context->pipeline_cache, NULL);
   vkDestroyDescriptorPool(context->device, context->descriptor_pool, NULL);
@@ -1154,8 +1237,11 @@ void tcontext_destroy(tcontext* context) {
   vkDestroyFence(context->device, context->transfer_fence, NULL);
   vkDestroyCommandPool(context->device, context->cmd_pool, NULL);
 
-  for (uint32_t i = 0; i < context->image_count; i++) {
-    vkDestroySemaphore(context->device, context->render_completes[i], NULL);
+  if (context->render_completes) {
+    for (uint32_t i = 0; i < context->image_count; i++) {
+      vkDestroySemaphore(context->device, context->render_completes[i], NULL);
+    }
+    free(context->render_completes);
   }
 
   for (int i = 0; i < context->fif_capacity; i++) {
@@ -1164,7 +1250,6 @@ void tcontext_destroy(tcontext* context) {
                        NULL);
   }
 
-  free(context->render_completes);
   free(context->frames);
 
   if (context->swapchain_frames) {

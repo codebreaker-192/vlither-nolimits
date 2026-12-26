@@ -5,8 +5,7 @@
 #include <stdint.h>
 #include <time.h>
 
-// Clock and sleep without SDL (the Android-native backend does not link it
-// for these).
+// Clock and sleep for the native backends.
 static inline uint64_t ttime_ns(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);

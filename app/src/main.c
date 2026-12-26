@@ -18,6 +18,7 @@
 #include "ui/server_list.h"
 #include "ui/viewport.h"
 #include "game/text_submit.h"
+#include "game/saved_skins.h"
 #include "platform/jni_env.h"
 #include "util/mutf8.h"
 #include "user.h"
@@ -28,7 +29,7 @@ static tuser_data* text_usr = NULL;
 
 #ifdef __ANDROID__
 // GameActivity owns the Java side: take the JNI env and activity from the
-// app glue instead of SDL.
+// app glue.
 extern struct android_app* g_android_app;
 
 static __thread bool tjni_attached_by_us = false;
@@ -128,6 +129,77 @@ void app_open_text_dialog(int field, const char* title, const char* value) {
 }
 
 #ifdef __ANDROID__
+#include <pthread.h>
+static pthread_mutex_t g_import_lock = PTHREAD_MUTEX_INITIALIZER;
+static char* g_import_buf = NULL;
+static size_t g_import_len = 0;
+
+static void _apply_pending_skin_import(void) {
+  char* buf = NULL;
+  size_t len = 0;
+  pthread_mutex_lock(&g_import_lock);
+  buf = g_import_buf;
+  len = g_import_len;
+  g_import_buf = NULL;
+  g_import_len = 0;
+  pthread_mutex_unlock(&g_import_lock);
+  if (buf && len > 0) {
+    saved_skins_import_bytes(buf, len);
+  }
+  free(buf);
+}
+#endif
+
+void app_open_skin_import(void) {
+#ifdef __ANDROID__
+  JNIEnv* jni = tandroid_jni_env();
+  jobject activity = tandroid_activity();
+  if (!jni || !activity) {
+    tandroid_jni_env_release(jni);
+    return;
+  }
+  jclass cls = (*jni)->GetObjectClass(jni, activity);
+  if (!cls || (*jni)->ExceptionCheck(jni)) {
+    if (cls) (*jni)->DeleteLocalRef(jni, cls);
+    if ((*jni)->ExceptionCheck(jni)) (*jni)->ExceptionClear(jni);
+    tandroid_jni_env_release(jni);
+    return;
+  }
+  jmethodID method =
+      (*jni)->GetMethodID(jni, cls, "openSkinImportPicker", "()V");
+  if (method && !(*jni)->ExceptionCheck(jni))
+    (*jni)->CallVoidMethod(jni, activity, method);
+  if ((*jni)->ExceptionCheck(jni)) {
+    (*jni)->ExceptionDescribe(jni);
+    (*jni)->ExceptionClear(jni);
+  }
+  (*jni)->DeleteLocalRef(jni, cls);
+  tandroid_jni_env_release(jni);
+#endif
+}
+
+#ifdef __ANDROID__
+JNIEXPORT void JNICALL
+Java_com_vlither_nolimits_GameMainActivity_nativeSkinImport(
+    JNIEnv* jni, jclass cls, jbyteArray data) {
+  (void)cls;
+  if (!data) return;
+  jsize len = (*jni)->GetArrayLength(jni, data);
+  if (len <= 0 || len > 2097152) return;
+  char* buf = malloc((size_t)len);
+  if (!buf) return;
+  (*jni)->GetByteArrayRegion(jni, data, 0, len, (jbyte*)buf);
+  if ((*jni)->ExceptionCheck(jni)) {
+    free(buf);
+    return;
+  }
+  pthread_mutex_lock(&g_import_lock);
+  free(g_import_buf);
+  g_import_buf = buf;
+  g_import_len = (size_t)len;
+  pthread_mutex_unlock(&g_import_lock);
+}
+
 JNIEXPORT void JNICALL
 Java_com_vlither_nolimits_GameMainActivity_nativeTextSubmit(
     JNIEnv* jni, jclass cls, jint field, jbyteArray text) {
@@ -179,17 +251,20 @@ void tlaunch(tenv* env) {
   // Frame limit is user-controlled: FIFO can be compositor-paced when off.
 
   #ifdef __ANDROID__
-  env->config.vsync = true;
   env->config.fullscreen = true;
 #else
-  env->config.vsync = usrs->vsync;
   env->config.fullscreen = false;
 #endif
   env->config.frame_limit = usrs->frame_limit;
   env->config.frame_limit_hz = usrs->frame_limit_hz;
   env->config.fif = usrs->frames_in_flight;
-  env->config.extra_swapchain_images = usrs->extra_swapchain_images;
   env->config.title = "Vlither";
+}
+
+static void _renderpass_changed(void* data) {
+  tenv* env = data;
+  imgui_recreate_pipeline(env);
+  renderer_recreate_cursor_pipeline(env->usr->r, env->ctx);
 }
 
 void tinit(tenv* env) {
@@ -218,12 +293,16 @@ void tinit(tenv* env) {
   ui_style->WindowPadding.x *= usr->ui_scale;
   ui_style->WindowPadding.y *= usr->ui_scale;
   env->usr->r = renderer_create(env);
+  env->ctx->renderpass_changed_hook = _renderpass_changed;
+  env->ctx->renderpass_changed_userdata = env;
+
   ui_viewport_init(env);
   ui_title_screen_init(env);
   ui_skin_editor_init(env);
   ui_settings_init(env);
   ui_server_list_init(env);
   game_data_init(env);
+  texture_uploads_flush(env->ctx);
   touch_controls_init(&usr->tcontrols);
 }
 
@@ -246,18 +325,13 @@ void trender(tenv* env) {
 
 #ifdef __ANDROID__
   _apply_pending_text_submit();
+  _apply_pending_skin_import();
 #endif
 
   // Apply a pending Render Scale change before anything draws this frame.
   if (usr->pending_viewport_resize) {
     usr->pending_viewport_resize = false;
     ui_viewport_resize(env);
-  }
-
-  if (usr->pending_fif) {
-    usr->pending_fif = false;
-    tcontext_set_fif(ctx, usr->usrs.frames_in_flight);
-    env->config.fif = usr->usrs.frames_in_flight;
   }
 
   // Menus cap to 60 Hz; the match keeps the user's rate.
@@ -333,6 +407,11 @@ void trender(tenv* env) {
     kill_photos_finish(env);
   }
   renderer_clear_instances(usr->r);
+  if (usr->pending_fif) {
+    usr->pending_fif = false;
+    tcontext_set_fif(ctx, usr->usrs.frames_in_flight);
+    env->config.fif = usr->usrs.frames_in_flight;
+  }
 }
 
 void tresize(tenv* env) { ui_viewport_resize(env); }

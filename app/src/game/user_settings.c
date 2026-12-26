@@ -70,7 +70,7 @@ void user_settings_default(user_settings* usr_settings) {
   usr_settings->smooth_zoom = false;
   usr_settings->vsync = false;
   usr_settings->control_mode = 2;  // arrow
-  usr_settings->zoom_mode = 0;     // slider
+  usr_settings->zoom_mode = 1;
   usr_settings->frame_limit = true;
   usr_settings->render_scale = 0.50f;
   hud_layout_default(&usr_settings->hud);
@@ -96,7 +96,6 @@ void user_settings_default(user_settings* usr_settings) {
   usr_settings->modes[0].qsm = 1;
   usr_settings->modes[0].bg_scale = 599 / 4096.0f;
   usr_settings->modes[0].boost_strength = 1;
-  usr_settings->modes[0].show_crosshair = false;
   usr_settings->modes[0].show_boost = true;
   usr_settings->modes[0].show_shadows = true;
   usr_settings->modes[0].show_background = true;
@@ -118,7 +117,6 @@ void user_settings_default(user_settings* usr_settings) {
   usr_settings->modes[1].qsm = 1;
   usr_settings->modes[1].bg_scale = 599 / 4096.0f;
   usr_settings->modes[1].boost_strength = 1;
-  usr_settings->modes[1].show_crosshair = true;
   usr_settings->modes[1].show_boost = false;
   usr_settings->modes[1].show_shadows = true;
   usr_settings->modes[1].show_background = false;
@@ -306,7 +304,7 @@ void read_user_settings(user_settings* usr_settings) {
     usr_settings->control_mode = 0;  // classic
   }
   if (usr_settings->zoom_mode < 0 || usr_settings->zoom_mode > 2) {
-    usr_settings->zoom_mode = 0;  // slider
+    usr_settings->zoom_mode = 1;
   }
   for (int i = 0; i < 2; i++) {
     if (usr_settings->hud.joystick_pos[i] < 0 || usr_settings->hud.joystick_pos[i] > 1)
@@ -406,13 +404,13 @@ void read_user_settings(user_settings* usr_settings) {
   if (usr_settings->kill_photo_format < 0 ||
       usr_settings->kill_photo_format > 1)
     usr_settings->kill_photo_format = 0;
-  // Older files have both appended fields at zero: use the master defaults.
-  // Valid values are 1..3.
+  // Older files left frames_in_flight at zero: use the master default (3).
+  // Valid values are 2..3.
   if (usr_settings->frames_in_flight < 2 ||
       usr_settings->frames_in_flight > 3) {
-    usr_settings->frames_in_flight = 2;
+    usr_settings->frames_in_flight = 3;
   }
-  // Fixed at the master default (+1); no longer user-adjustable.
+  // Legacy field, no longer user-adjustable.
   usr_settings->extra_swapchain_images = 0;
 
 
@@ -422,13 +420,11 @@ void read_user_settings(user_settings* usr_settings) {
   usr_settings->stats_font_size = FONT_SIZE_REGULAR;
   usr_settings->lb_font_size = FONT_SIZE_REGULAR;
   usr_settings->minimap_size = 300;
-  usr_settings->modes[0].show_crosshair = false;
-  usr_settings->modes[1].show_crosshair = false;
   // Mouse-only shortcuts, removed from the UI.
   usr_settings->restart_rc = false;
   usr_settings->quit_mc = false;
 
-  // Old builds stored hotkeys as GLFW/ASCII key codes; this port uses SDL
+  // Old builds stored hotkeys as ASCII key codes; this port uses USB HID
   // scancodes. Letters and digits are the only values the UI ever produced.
   for (int i = 0; i < NUM_HOTKEYS; i++) {
     int key = usr_settings->hotkeys[i].key;

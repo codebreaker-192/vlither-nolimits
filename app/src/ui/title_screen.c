@@ -2,6 +2,8 @@
 
 #include "../network/server.h"
 #include "../user.h"
+#include "skin_editor.h"
+#include "ui_atlas_rects.h"
 
 // Server (globe) button: explicit size, gray like the action buttons.
 static bool title_server_button(tenv* env, float width, float height,
@@ -19,14 +21,15 @@ static bool title_server_button(tenv* env, float width, float height,
                           igGetColorU32_Vec4(hovered ? hovered_color
                                                      : background),
                           style->FrameRounding, ImDrawFlags_None);
-  if (usr->viewport_widget.globe != VK_NULL_HANDLE) {
+  if (usr->viewport_widget.ui_atlas != VK_NULL_HANDLE) {
+    const ui_icon_rect r = UI_ATLAS_RECTS[UI_ICON_GLOBE_ICON_BOLD];
     float icon = (width < height ? width : height) * 0.68f;
     ImVec2 center = {pos.x + width * 0.5f, pos.y + height * 0.5f};
     ImDrawList_AddImage(
-        draw, (ImTextureRef){NULL, (ImTextureID)usr->viewport_widget.globe},
+        draw, (ImTextureRef){NULL, (ImTextureID)usr->viewport_widget.ui_atlas},
         (ImVec2){center.x - icon * 0.5f, center.y - icon * 0.5f},
         (ImVec2){center.x + icon * 0.5f, center.y + icon * 0.5f},
-        (ImVec2){0, 0}, (ImVec2){1, 1},
+        (ImVec2){r.u0, r.v0}, (ImVec2){r.u1, r.v1},
         igGetColorU32_Vec4((ImVec4){1, 1, 1, 1}));
   } else {
     ImVec2 text_size;
@@ -194,8 +197,10 @@ void ui_title_screen(tenv* env) {
   igSetCursorPosX(center_x);
   igSetCursorPosY(menu_y + style->ItemSpacing.y * 3 + frame_h * 3);
   if (igButton("\ue90c Skin editor",
-               (ImVec2){center_w / 2 - style->ItemSpacing.x / 2, button_h}))
+               (ImVec2){center_w / 2 - style->ItemSpacing.x / 2, button_h})) {
+    ui_skin_editor_open(env);
     usr->gdata.curr_screen = SKIN_EDITOR;
+  }
   igSameLine(0, -1);
   if (igButton("\ue991 Settings",
                (ImVec2){center_w / 2 - style->ItemSpacing.x / 2, button_h})) {

@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -30,10 +31,14 @@ import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.google.androidgamesdk.GameActivity;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -48,6 +53,7 @@ import java.util.concurrent.TimeUnit;
 // drawn by ImGui from the native side.
 public class GameMainActivity extends GameActivity {
     private static final int REQ_WRITE_STORAGE = 1001;
+    private static final int REQ_IMPORT_SKINS = 1002;
     private static final int PHOTO_QUEUE_CAPACITY = 4;
     private final ExecutorService photoExecutor = new ThreadPoolExecutor(
             1, 1, 0L, TimeUnit.MILLISECONDS,
@@ -166,6 +172,7 @@ public class GameMainActivity extends GameActivity {
         runOnUiThread(() -> {
             Display display = currentDisplay();
             if (display == null) return;
+            if (Math.abs(display.getRefreshRate() - hz) < 0.5f) return;
             Display.Mode current = display.getMode();
             Display.Mode best = null;
             for (Display.Mode mode : display.getSupportedModes()) {
@@ -216,6 +223,87 @@ public class GameMainActivity extends GameActivity {
     }
 
     private static native void nativeTextSubmit(int fieldId, byte[] text);
+
+    private static native void nativeSkinImport(byte[] data);
+
+    public void openSkinImportPicker() {
+        runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                startActivityForResult(intent, REQ_IMPORT_SKINS);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_IMPORT_SKINS && resultCode == RESULT_OK && data != null) {
+            final Uri uri = data.getData();
+            if (uri == null) return;
+            photoExecutor.execute(() -> {
+                InputStream in = null;
+                try {
+                    in = getContentResolver().openInputStream(uri);
+                    if (in == null) return;
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (out.size() + n > 2097152) return;
+                        out.write(buf, 0, n);
+                    }
+                    nativeSkinImport(out.toByteArray());
+                } catch (Exception ignored) {
+                } finally {
+                    if (in != null) {
+                        try {
+                            in.close();
+                        } catch (IOException ignored) {
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    public byte[] fetchUrlBytes(String urlStr) {
+        HttpURLConnection conn = null;
+        InputStream in = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4000);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            in = conn.getInputStream();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                if (out.size() + n > 1048576) return null;
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                }
+            }
+            if (conn != null) conn.disconnect();
+        }
+    }
 
     public void requestKillPhotosPermission() {
         runOnUiThread(new Runnable() {

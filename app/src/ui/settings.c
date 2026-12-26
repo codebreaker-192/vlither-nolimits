@@ -13,7 +13,7 @@
 #endif
 
 #ifndef __ANDROID__
-// Hotkeys are stored as SDL scancodes (what the input layer reports), so the
+// Hotkeys are stored as HID scancodes (what the input layer reports), so the
 // UI must display and assign scancodes, not raw ASCII characters.
 static char hotkey_display_char(int scancode) {
   return tscancode_to_char(scancode);
@@ -56,10 +56,32 @@ static bool settings_slider_choice(const char* id, int* value,
                                    const char* const* items, int count) {
   int v = *value;
   if (v < 0 || v >= count) v = 0;
-  igSetNextItemWidth(-1);
-  bool changed =
-      igSliderInt(id, &v, 0, count - 1, items[v], ImGuiSliderFlags_AlwaysClamp);
-  if (changed) *value = v;
+  bool changed = false;
+  ImVec2 avail;
+  igGetContentRegionAvail(&avail);
+  float gap = igGetStyle()->ItemSpacing.x;
+  float btn_w = (avail.x - gap * (float)(count - 1)) / (float)count;
+  if (btn_w < 1.0f) btn_w = 1.0f;
+  igPushID_Str(id);
+  for (int i = 0; i < count; i++) {
+    if (i > 0) igSameLine(0, gap);
+    bool active = (i == v);
+    if (active) {
+      igPushStyleColor_Vec4(ImGuiCol_Button,
+                            (ImVec4){0.297f, 0.265f, 0.484f, 1.0f});
+      igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,
+                            (ImVec4){0.36f, 0.32f, 0.58f, 1.0f});
+      igPushStyleColor_Vec4(ImGuiCol_ButtonActive,
+                            (ImVec4){0.24f, 0.21f, 0.40f, 1.0f});
+    }
+    if (igButton(items[i], (ImVec2){btn_w, 0}) && i != v) {
+      v = i;
+      *value = i;
+      changed = true;
+    }
+    if (active) igPopStyleColor(3);
+  }
+  igPopID();
   return changed;
 }
 #define igChoice(...) settings_slider_choice(__VA_ARGS__)
@@ -423,8 +445,8 @@ void ui_settings(tenv* env) {
     hud_layout saved_hud = usrs->hud;
     user_settings_default(usrs);
     usrs->hud = saved_hud;
-    env->config.vsync = true;
     env->config.frame_limit = usrs->frame_limit;
+    if (usrs->frames_in_flight != env->config.fif) usr->pending_fif = true;
   }
   igSetCursorPosX(0);
   igSetCursorPosY(igGetFrameHeight() + style->ItemSpacing.y);
@@ -471,22 +493,15 @@ void ui_settings(tenv* env) {
         igAlignTextToFramePadding();
         igText("Zoom mode");
         igTableSetColumnIndex(4);
-        igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding,
-                            (ImVec2){style->FramePadding.x,
-                                     style->FramePadding.y * 1.4f});
         igChoice("##zoom mode", &usrs->zoom_mode,
                  (const char*[]){"Slider", "Buttons", "Pinch"}, 3);
-        igPopStyleVar(1);
 
 #ifndef __ANDROID__
         igTableNextRow(ImGuiTableRowFlags_None, 0);
         igTableSetColumnIndex(0);
         igAlignTextToFramePadding();
-        igText("VSync");
+        igText("Frame limit");
         igTableSetColumnIndex(1);
-        if (igCheckbox("##vsync", &usrs->vsync)) {
-          env->config.vsync = usrs->vsync;
-        }
         if (igCheckbox("##frame limit", &usrs->frame_limit)) {
           env->config.frame_limit = usrs->frame_limit;
         }
@@ -501,12 +516,11 @@ void ui_settings(tenv* env) {
         igSetNextItemWidth(-1);
         if (igChoice("##fif", &fif_index, (const char*[]){"2", "3"}, 2)) {
           usrs->frames_in_flight = fif_index + 2;
+          if (usrs->frames_in_flight != env->config.fif) {
+            usr->pending_fif = true;
+          }
         }
         if (usrs->frames_in_flight < 2) usrs->frames_in_flight = 2;
-        if (igIsItemDeactivatedAfterEdit() &&
-            usrs->frames_in_flight != env->config.fif) {
-          usr->pending_fif = true;
-        }
 #ifdef __ANDROID__
         igTableSetColumnIndex(3);
         igAlignTextToFramePadding();
@@ -557,9 +571,6 @@ void ui_settings(tenv* env) {
           if (hz_values[i] == usrs->frame_limit_hz) hz_index = i;
         }
         igSameLine(0, -1);
-        igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding,
-                            (ImVec2){style->FramePadding.x,
-                                     style->FramePadding.y * 1.4f});
         igBeginDisabled(!usrs->frame_limit);
         igSetNextItemWidth(-1);
         if (igSliderInt("##frame limit hz", &hz_index, 0, hz_count - 1,
@@ -568,7 +579,6 @@ void ui_settings(tenv* env) {
           env->config.frame_limit_hz = usrs->frame_limit_hz;
         }
         igEndDisabled();
-        igPopStyleVar(1);
 #endif
         igTableNextRow(ImGuiTableRowFlags_None, 0);
         igTableSetColumnIndex(0);
@@ -737,14 +747,17 @@ void ui_settings(tenv* env) {
     if (i > 0) igSameLine(0, 0);
     bool active = selected_tab == i;
     if (active) {
-      // Same palette as the game's input fields.
       igPushStyleColor_Vec4(ImGuiCol_Button,
                             (ImVec4){0.297f, 0.265f, 0.484f, 1.0f});
+      igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,
+                            (ImVec4){0.36f, 0.32f, 0.58f, 1.0f});
+      igPushStyleColor_Vec4(ImGuiCol_ButtonActive,
+                            (ImVec4){0.24f, 0.21f, 0.40f, 1.0f});
     }
     if (igButton(tab_names[i], (ImVec2){tab_width, bar_height})) {
       selected_tab = i;
     }
-    if (active) igPopStyleColor(1);
+    if (active) igPopStyleColor(3);
   }
 #else
   float child_window_height =
@@ -776,8 +789,8 @@ void ui_settings(tenv* env) {
     hud_layout saved_hud = usrs->hud;
     user_settings_default(usrs);
     usrs->hud = saved_hud;
-    env->config.vsync = true;
     env->config.frame_limit = usrs->frame_limit;
+    if (usrs->frames_in_flight != env->config.fif) usr->pending_fif = true;
   }
   igSameLine(0, -1);
   if (igButton("OK", (ImVec2){150, 0})) {

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../ui/ui_atlas_rects.h"
 #include "../user.h"
 
 #ifdef __ANDROID__
@@ -123,11 +124,7 @@ static const char* _hotkey_short_label(int index) {
 
 static float _slider_length(tenv* env) {
   float thickness = env->ctx->size[1] * 0.02f * env->usr->usrs.hud.zoom_scale;
-  texture* track = env->usr->r->zoom_track_tex;
-  float aspect = (track && track->size[1] > 0)
-                     ? (float)track->size[0] / (float)track->size[1]
-                     : 4.0f;
-  return thickness * 2.5f * aspect;
+  return thickness * 2.5f * 4.0f;
 }
 static float _slider_thickness(tenv* env) {
   return env->ctx->size[1] * 0.03f * env->usr->usrs.hud.zoom_scale;
@@ -484,26 +481,28 @@ void touch_controls_draw_zoom(tenv* env) {
     ImVec2 perp = {-sa, ca};
     float tw = thickness * 1.25f;
     // Two passes: the track texture is very translucent on its own.
+    const ui_icon_rect tr = UI_ATLAS_RECTS[UI_ICON_ZOOM_BG_TRACK];
+    const ui_icon_rect kr = UI_ATLAS_RECTS[UI_ICON_ZOOM_KNOB];
+    ImTextureRef ui_tex = {NULL, (ImTextureID)env->usr->viewport_widget.ui_atlas};
     for (int repeat = 0; repeat < 2; repeat++)
       ImDrawList_AddImageQuad(
         draw,
-        (ImTextureRef){NULL,
-                       (ImTextureID)env->usr->viewport_widget.zoom_track},
+        ui_tex,
         (ImVec2){a.x - perp.x * tw, a.y - perp.y * tw},
         (ImVec2){b.x - perp.x * tw, b.y - perp.y * tw},
         (ImVec2){b.x + perp.x * tw, b.y + perp.y * tw},
-        (ImVec2){a.x + perp.x * tw, a.y + perp.y * tw}, (ImVec2){0, 0},
-        (ImVec2){1, 0}, (ImVec2){1, 1}, (ImVec2){0, 1}, track);
+        (ImVec2){a.x + perp.x * tw, a.y + perp.y * tw}, (ImVec2){tr.u0, tr.v0},
+        (ImVec2){tr.u1, tr.v0}, (ImVec2){tr.u1, tr.v1}, (ImVec2){tr.u0, tr.v1},
+        track);
     ImVec2 knob = {origin[0] + ca * length * value,
                    origin[1] + sa * length * value};
     float knob_r = thickness * 1.25f;
     ImDrawList_AddImage(
         draw,
-        (ImTextureRef){NULL,
-                       (ImTextureID)env->usr->viewport_widget.zoom_knob},
+        ui_tex,
         (ImVec2){knob.x - knob_r, knob.y - knob_r},
-        (ImVec2){knob.x + knob_r, knob.y + knob_r}, (ImVec2){0, 0},
-        (ImVec2){1, 1}, fill);
+        (ImVec2){knob.x + knob_r, knob.y + knob_r}, (ImVec2){kr.u0, kr.v0},
+        (ImVec2){kr.u1, kr.v1}, fill);
 
     // Current zoom value inside the knob.
     ImVec4 knob_color = igGetStyle()->Colors[ImGuiCol_SliderGrab];
@@ -582,38 +581,38 @@ void touch_controls_draw_zoom(tenv* env) {
         igColorConvertFloat4ToU32((ImVec4){1, 1, 1, 0.9f});
 
     // Background follows the opacity slider; the icon keeps a fixed alpha.
+    const ui_icon_rect bgr = UI_ATLAS_RECTS[UI_ICON_ZOOM_BG_BUTTON];
+    const ui_icon_rect inr = UI_ATLAS_RECTS[UI_ICON_ZOOM_IN_PLUS];
+    const ui_icon_rect outr = UI_ATLAS_RECTS[UI_ICON_ZOOM_OUT_MINUS];
+    ImTextureRef ui_tex = {NULL, (ImTextureID)env->usr->viewport_widget.ui_atlas};
     ImDrawList_AddImage(
         draw,
-        (ImTextureRef){NULL,
-                       (ImTextureID)env->usr->viewport_widget.zoom_bg},
+        ui_tex,
         (ImVec2){plus_min[0], plus_min[1]},
-        (ImVec2){plus_max[0], plus_max[1]}, (ImVec2){0, 0}, (ImVec2){1, 1},
-        zoom_bg_col);
+        (ImVec2){plus_max[0], plus_max[1]}, (ImVec2){bgr.u0, bgr.v0},
+        (ImVec2){bgr.u1, bgr.v1}, zoom_bg_col);
     ImDrawList_AddImage(
         draw,
-        (ImTextureRef){NULL,
-                       (ImTextureID)env->usr->viewport_widget.zoom_bg},
+        ui_tex,
         (ImVec2){minus_min[0], minus_min[1]},
-        (ImVec2){minus_max[0], minus_max[1]}, (ImVec2){0, 0}, (ImVec2){1, 1},
-        zoom_bg_col);
+        (ImVec2){minus_max[0], minus_max[1]}, (ImVec2){bgr.u0, bgr.v0},
+        (ImVec2){bgr.u1, bgr.v1}, zoom_bg_col);
 
     float plus_pad = (plus_max[0] - plus_min[0]) * 0.12f;
     float minus_pad = (minus_max[0] - minus_min[0]) * 0.12f;
     ImDrawList_AddImage(
         draw,
-        (ImTextureRef){NULL,
-                       (ImTextureID)env->usr->viewport_widget.zoom_in},
+        ui_tex,
         (ImVec2){plus_min[0] + plus_pad, plus_min[1] + plus_pad},
         (ImVec2){plus_max[0] - plus_pad, plus_max[1] - plus_pad},
-        (ImVec2){0, 0}, (ImVec2){1, 1},
+        (ImVec2){inr.u0, inr.v0}, (ImVec2){inr.u1, inr.v1},
         igColorConvertFloat4ToU32((ImVec4){1, 1, 1, a_plus}));
     ImDrawList_AddImage(
         draw,
-        (ImTextureRef){NULL,
-                       (ImTextureID)env->usr->viewport_widget.zoom_out},
+        ui_tex,
         (ImVec2){minus_min[0] + minus_pad, minus_min[1] + minus_pad},
         (ImVec2){minus_max[0] - minus_pad, minus_max[1] - minus_pad},
-        (ImVec2){0, 0}, (ImVec2){1, 1},
+        (ImVec2){outr.u0, outr.v0}, (ImVec2){outr.u1, outr.v1},
         igColorConvertFloat4ToU32((ImVec4){1, 1, 1, a_minus}));
   }
 
@@ -633,12 +632,14 @@ void touch_controls_draw(touch_controls* controls, tenv* env) {
     _joystick_base(env, base_v);
     ImVec2 base = {base_v[0], base_v[1]};
     ImU32 joy_col = igColorConvertFloat4ToU32((ImVec4){1, 1, 1, joy_a});
+    const ui_icon_rect jbr = UI_ATLAS_RECTS[UI_ICON_NEW_JOYSTICK_BASE];
+    const ui_icon_rect jkr = UI_ATLAS_RECTS[UI_ICON_JOYSTICK_KNOB];
+    ImTextureRef ui_tex = {NULL, (ImTextureID)env->usr->viewport_widget.ui_atlas};
     ImDrawList_AddImage(
-        draw, (ImTextureRef){NULL,
-                            (ImTextureID)env->usr->viewport_widget.joy_base},
+        draw, ui_tex,
         (ImVec2){base.x - radius, base.y - radius},
-        (ImVec2){base.x + radius, base.y + radius}, (ImVec2){0, 0},
-        (ImVec2){1, 1}, joy_col);
+        (ImVec2){base.x + radius, base.y + radius}, (ImVec2){jbr.u0, jbr.v0},
+        (ImVec2){jbr.u1, jbr.v1}, joy_col);
     float knob_r = size * 0.05f;
     ImVec2 knob = {controls->current[0], controls->current[1]};
     if (!controls->tracking) {
@@ -656,11 +657,10 @@ void touch_controls_draw(touch_controls* controls, tenv* env) {
       knob.y = base.y + kdy / klen * kmax;
     }
     ImDrawList_AddImage(
-        draw, (ImTextureRef){NULL,
-                            (ImTextureID)env->usr->viewport_widget.joy_knob},
+        draw, ui_tex,
         (ImVec2){knob.x - knob_r, knob.y - knob_r},
-        (ImVec2){knob.x + knob_r, knob.y + knob_r}, (ImVec2){0, 0},
-        (ImVec2){1, 1}, joy_col);
+        (ImVec2){knob.x + knob_r, knob.y + knob_r}, (ImVec2){jkr.u0, jkr.v0},
+        (ImVec2){jkr.u1, jkr.v1}, joy_col);
   } else if (usrs->control_mode == TOUCH_CONTROL_ARROW && controls->tracking) {
     game_data* gdata = &env->usr->gdata;
     float dx = controls->aim[0];
@@ -685,13 +685,21 @@ void touch_controls_draw(touch_controls* controls, tenv* env) {
       int snakes_len = tdarray_length(gdata->data.snakes);
       if (snakes_len > 0) {
         snake* me = gdata->data.snakes + (snakes_len - 1);
-        // cv is a skin index; its primary color group is the worm's real
-        // body color, not cg_colors[cv].
-        int cg_id = gdata->default_skins[me->cv][1];
-        vec3s* skin_color = &gdata->cg_colors[cg_id];
-        color_r = skin_color->x;
-        color_g = skin_color->y;
-        color_b = skin_color->z;
+        for (int i = 0; i < snakes_len; i++) {
+          if (gdata->data.snakes[i].id == gdata->data.snake_id) {
+            me = gdata->data.snakes + i;
+            break;
+          }
+        }
+        int cg_id = (me->cusk && me->cusk_len > 0)
+                        ? me->cusk_data[0]
+                        : gdata->default_skins[me->cv][1];
+        if (cg_id >= 0 && cg_id < NUM_COLOR_GROUPS) {
+          vec3s* skin_color = &gdata->cg_colors[cg_id];
+          color_r = skin_color->x;
+          color_g = skin_color->y;
+          color_b = skin_color->z;
+        }
       }
 
       float accel_target = gdata->data.md ? 1.0f : 0.0f;
@@ -713,14 +721,16 @@ void touch_controls_draw(touch_controls* controls, tenv* env) {
           (ImVec4){color_r, color_g, color_b, 0.95f});
       // The sprite is white with a black outline: tinting it keeps the
       // outline black and paints the fill with the skin color.
+      const ui_icon_rect ar = UI_ATLAS_RECTS[UI_ICON_ARROW_RIGHT];
       ImDrawList_AddImageQuad(
           draw, (ImTextureRef){NULL,
-                              (ImTextureID)env->usr->viewport_widget.arrow},
+                              (ImTextureID)env->usr->viewport_widget.ui_atlas},
           (ImVec2){at.x - dx * len - dy * wid, at.y - dy * len + dx * wid},
           (ImVec2){at.x + dx * len - dy * wid, at.y + dy * len + dx * wid},
           (ImVec2){at.x + dx * len + dy * wid, at.y + dy * len - dx * wid},
           (ImVec2){at.x - dx * len + dy * wid, at.y - dy * len - dx * wid},
-          (ImVec2){0, 0}, (ImVec2){1, 0}, (ImVec2){1, 1}, (ImVec2){0, 1},
+          (ImVec2){ar.u0, ar.v0}, (ImVec2){ar.u1, ar.v0},
+          (ImVec2){ar.u1, ar.v1}, (ImVec2){ar.u0, ar.v1},
           arrow_col);
     }
   }
@@ -730,11 +740,13 @@ void touch_controls_draw(touch_controls* controls, tenv* env) {
   _boost_rect_visual(env, boost_min, boost_max);
   bool held = controls->boost;
   float boost_a = usrs->hud.boost_opacity * (held ? 1.0f : 0.85f);
+  const ui_icon_rect br = UI_ATLAS_RECTS[UI_ICON_BOOST_BUTTON];
   ImDrawList_AddImage(
       draw, (ImTextureRef){NULL,
-                          (ImTextureID)env->usr->viewport_widget.boost_btn},
+                          (ImTextureID)env->usr->viewport_widget.ui_atlas},
       (ImVec2){boost_min[0], boost_min[1]},
-      (ImVec2){boost_max[0], boost_max[1]}, (ImVec2){0, 0}, (ImVec2){1, 1},
+      (ImVec2){boost_max[0], boost_max[1]}, (ImVec2){br.u0, br.v0},
+      (ImVec2){br.u1, br.v1},
       igColorConvertFloat4ToU32((ImVec4){1, 1, 1, boost_a}));
 }
 
@@ -1328,42 +1340,42 @@ void touch_controls_draw_hotkeys(touch_controls* controls, tenv* env) {
     float op = usrs->hud.hotkey_opacity[i];
     ImU32 bg_col = igColorConvertFloat4ToU32(
         (ImVec4){1, 1, 1, op * (held ? 1.0f : 0.85f)});
+    const ui_icon_rect hbr = UI_ATLAS_RECTS[UI_ICON_HOTKEY_BG];
+    ImTextureRef ui_tex = {NULL, (ImTextureID)env->usr->viewport_widget.ui_atlas};
     ImDrawList_AddImage(
-        draw, (ImTextureRef){NULL,
-                            (ImTextureID)env->usr->viewport_widget.hotkey_bg},
-        mn, mx, (ImVec2){0, 0}, (ImVec2){1, 1}, bg_col);
+        draw, ui_tex,
+        mn, mx, (ImVec2){hbr.u0, hbr.v0}, (ImVec2){hbr.u1, hbr.v1}, bg_col);
 
-    VkDescriptorSet icon_set = VK_NULL_HANDLE;
+    int icon_id = -1;
     switch (i) {
       case HOTKEY_ASSIST:
-        icon_set = env->usr->viewport_widget.icon_assist;
+        icon_id = UI_ICON_ICON_ASSIST;
         break;
       case HOTKEY_BOT:
-        icon_set = env->usr->viewport_widget.icon_bot;
+        icon_id = UI_ICON_ICON_BOT;
         break;
       case HOTKEY_RESTART:
-        icon_set = env->usr->viewport_widget.icon_restart;
+        icon_id = UI_ICON_ICON_RESTART;
         break;
       case HOTKEY_QUIT:
-        icon_set = env->usr->viewport_widget.icon_quit;
+        icon_id = UI_ICON_ICON_QUIT;
         break;
       default: break;
     }
-    if (icon_set != VK_NULL_HANDLE) {
+    if (icon_id >= 0) {
+      const ui_icon_rect ir = UI_ATLAS_RECTS[icon_id];
       float ih = (mx.y - mn.y) * 0.8f;
       ImVec2 ic = {(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f};
-      // Fixed icon alpha: only the background (hotkey_bg) follows the
-      // opacity slider; the glyph stays readable at a constant 0.7.
       ImDrawList_AddImage(
-          draw, (ImTextureRef){NULL, (ImTextureID)icon_set},
+          draw, ui_tex,
           (ImVec2){ic.x - ih * 0.5f, ic.y - ih * 0.5f},
-          (ImVec2){ic.x + ih * 0.5f, ic.y + ih * 0.5f}, (ImVec2){0, 0},
-          (ImVec2){1, 1},
+          (ImVec2){ic.x + ih * 0.5f, ic.y + ih * 0.5f}, (ImVec2){ir.u0, ir.v0},
+          (ImVec2){ir.u1, ir.v1},
           igColorConvertFloat4ToU32((ImVec4){1, 1, 1, 0.5f}));
     }
 
     // Icon only; the short label is a fallback for hotkeys without sprite.
-    if (icon_set == VK_NULL_HANDLE) {
+    if (icon_id < 0) {
       const char* label = _hotkey_short_label(i);
       ImVec2 text_size;
       igCalcTextSize(&text_size, label, NULL, false, -1);

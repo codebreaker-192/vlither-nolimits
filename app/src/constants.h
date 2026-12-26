@@ -21,7 +21,7 @@
 #define BAD_PING 60
 #define NUM_LEADERBOARD_ENTRIES 10
 #define MAX_ZOOM_IN 10
-#define MAX_ZOOM_OUT 0.20f
+#define MAX_ZOOM_OUT 0.35f
 #define LAST_POSITION_DURATION 60
 
 #define PI2 6.2831853f

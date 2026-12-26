@@ -60,7 +60,6 @@ typedef struct game_data {
   sbot bot;
 
   vec4s SHADOW_UV;
-  vec4s CURSOR_UV;
   vec4s SKIN_LESS_UV;
 
   struct mg_mgr network_manager;
