@@ -376,6 +376,17 @@ int saved_skins_add(const char* code, uint8_t accessory) {
   return idx;
 }
 
+bool saved_skins_set_accessory(int index, uint8_t accessory) {
+  if (!g_loaded) saved_skins_load();
+  if (index < 0 || index >= g_count) return false;
+  uint8_t acc = accessory < NUM_ACCESSORIES ? accessory : NO_ACCESSORY;
+  if (g_skins[index].accessory != acc) {
+    g_skins[index].accessory = acc;
+    saved_skins_save();
+  }
+  return true;
+}
+
 bool saved_skins_remove(int index) {
   if (!g_loaded) saved_skins_load();
   if (index < 0 || index >= g_count) return false;

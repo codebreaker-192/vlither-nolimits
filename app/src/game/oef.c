@@ -432,10 +432,6 @@ void oef(tenv* env) {
       }
       fo->rx = fo->xx;
       fo->ry = fo->yy;
-      if (mode->food_float) {
-        fo->rx += mode->food_float * cosf(fo->wsp * fo->gfr) * 6;
-        fo->ry += mode->food_float * sinf(fo->wsp * fo->gfr) * 6;
-      }
     }
   }
   tprof_end(TPROF_FOOD_UPDATE);

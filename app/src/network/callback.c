@@ -4,6 +4,22 @@
 #include "../game/snake.h"
 #include "../user.h"
 
+static int find_food(game_data* gdata, int id, float xx, float yy) {
+  food_cell* cell = game_food_cell(gdata, (int)floorf(xx / FOOD_CELL_SIZE),
+                                   (int)floorf(yy / FOOD_CELL_SIZE));
+  if (cell) {
+    for (int k = 0; k < tdarray_length(cell->slots); k++) {
+      int slot = cell->slots[k];
+      if (gdata->data.foods[slot].id == id) return slot;
+    }
+  }
+  for (int i = tdarray_length(gdata->data.alive_food_slots) - 1; i >= 0; i--) {
+    int slot = gdata->data.alive_food_slots[i];
+    if (gdata->data.foods[slot].id == id) return slot;
+  }
+  return -1;
+}
+
 // The player's snake is identified by id: it is not at a fixed array index
 // (new snakes are inserted at 0), and the array may even be empty before the
 // join response arrives.
@@ -389,6 +405,7 @@ void got_packet(tenv* env, uint8_t* a, int a_len) {
       o.tl = o.sct + o.fam;
       o.cfl = o.tl - .6;
       o.id = id;
+      o.ntl_id = snake_ntl_id(id, gdata->data.session_id);
       o.xx = snx;
       o.yy = sny;
       o.cv = cv % NUM_DEFAULT_SKINS;
@@ -958,20 +975,17 @@ void got_packet(tenv* env, uint8_t* a, int a_len) {
     } else if (cmd == 'C')
       ebid = gdata->data.lfesid;
 
-    int alive_count = tdarray_length(gdata->data.alive_food_slots);
-    for (int ai = alive_count - 1; ai >= 0; ai--) {
-      int slot = gdata->data.alive_food_slots[ai];
+    float xx = sx * gdata->data.sector_size + rx * gdata->data.ssd256;
+    float yy = sy * gdata->data.sector_size + ry * gdata->data.ssd256;
+    int slot = find_food(gdata, id, xx, yy);
+    if (slot >= 0) {
       food* fo = gdata->data.foods + slot;
-      if (fo->id == id) {
-        fo->eaten = true;
-        if (ebid >= 0) {
-          fo->ebid = ebid;
-          fo->eaten_fr = 0;
-        } else {
-          game_food_remove(gdata, slot);
-        }
-        id = -1;
-        break;
+      fo->eaten = true;
+      if (ebid >= 0) {
+        fo->ebid = ebid;
+        fo->eaten_fr = 0;
+      } else {
+        game_food_remove(gdata, slot);
       }
     }
   } else if (cmd == 'w') {
@@ -1250,6 +1264,23 @@ void got_packet(tenv* env, uint8_t* a, int a_len) {
         gdata->data.lb.entries[pos - 1].nickname[cp_len] = '\0';
       }
       m += nl;
+    }
+  } else if (cmd == 'S') {
+    if (dlen >= 6) {
+      int arena_id = a[m] << 8 | a[m + 1];
+      m += 2;
+      uint32_t session_id = ((uint32_t)a[m] << 24) |
+                            ((uint32_t)a[m + 1] << 16) |
+                            ((uint32_t)a[m + 2] << 8) | (uint32_t)a[m + 3];
+      gdata->data.session_id = session_id;
+      int ntl_id = snake_ntl_id(arena_id, session_id);
+      int snakes_len = tdarray_length(gdata->data.snakes);
+      for (int i = snakes_len - 1; i >= 0; i--) {
+        if (gdata->data.snakes[i].id == arena_id) {
+          gdata->data.snakes[i].ntl_id = ntl_id;
+          break;
+        }
+      }
     }
   } else if (cmd == 'k') {
     gdata->data.kills++;

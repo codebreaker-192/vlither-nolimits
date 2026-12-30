@@ -11,12 +11,18 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.text.method.PasswordTransformationMethod;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.util.Base64;
 import android.util.Log;
 import android.view.Display;
 import android.view.InputDevice;
@@ -33,6 +39,7 @@ import com.google.androidgamesdk.GameActivity;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -47,6 +54,9 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 // Android entry point for the GameActivity backend. The native side reaches
 // these methods by name (JNI), so keep them public and unrenamed. All UI is
@@ -69,7 +79,6 @@ public class GameMainActivity extends GameActivity {
         applyImmersive();
     }
 
-    @Override
     protected void onDestroy() {
         if (activeTextDialog != null && activeTextDialog.isShowing()) {
             activeTextDialog.dismiss();
@@ -207,15 +216,21 @@ public class GameMainActivity extends GameActivity {
                     activeTextDialog.dismiss();
                 }
                 final EditText input = new EditText(GameMainActivity.this);
+                if (fieldId == 5) {
+                    input.setInputType(InputType.TYPE_CLASS_TEXT);
+                } else if (fieldId == 6) {
+                    input.setTransformationMethod(
+                            PasswordTransformationMethod.getInstance());
+                }
                 input.setText(value);
                 input.setSelection(input.getText().length());
                 activeTextDialog = new AlertDialog.Builder(GameMainActivity.this)
                         .setTitle(title)
                         .setView(input)
-                        .setPositiveButton("OK", (dialog, which) ->
-                                nativeTextSubmit(fieldId,
-                                        input.getText().toString().getBytes(
-                                                StandardCharsets.UTF_8)))
+.setPositiveButton(fieldId == 7 ? "Send" : "OK", (dialog, which) ->
+                        nativeTextSubmit(fieldId,
+                                input.getText().toString().getBytes(
+                                        StandardCharsets.UTF_8)))
                         .setNegativeButton("Cancel", null)
                         .show();
             }

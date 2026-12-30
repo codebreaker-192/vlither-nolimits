@@ -7,9 +7,23 @@
 
 struct android_app* g_android_app = NULL;
 
+static bool _attach_jni(JavaVM* vm) {
+  if (!vm) return false;
+  JNIEnv* env = NULL;
+  jint status = (*vm)->GetEnv(vm, (void**)&env, JNI_VERSION_1_6);
+  if (status == JNI_EDETACHED) {
+    if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return false;
+    return true;
+  }
+  return false;
+}
+
 void tentry_android(struct android_app* app, size_t usr_size) {
   g_android_app = app;
+  JavaVM* vm = (app && app->activity) ? app->activity->vm : NULL;
+  bool render_attached = _attach_jni(vm);
   tentry(0, NULL, usr_size);
+  if (render_attached && vm) (*vm)->DetachCurrentThread(vm);
 }
 
 void tentry_android_finish(void) {

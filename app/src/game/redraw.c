@@ -70,7 +70,10 @@ void redraw(tenv* env) {
   float mwwp50 = ctx->size[0] + 50;
   float mhhp50 = ctx->size[1] + 50;
 
-  gameplay_mode* mode = usrs->modes + usrs->hotkeys[HOTKEY_ASSIST].active;
+  int mode_idx = usrs->hotkeys[HOTKEY_ASSIST].active ? 1 : 0;
+  gameplay_mode* mode = usrs->modes + mode_idx;
+  bool show_antennas = usrs->show_antennas[mode_idx];
+  bool show_special_eyes = usrs->show_special_eyes[mode_idx];
 
   if (!gdata->data.dead) {
     if (gdata->data.fvtg > 0) {
@@ -109,13 +112,12 @@ void redraw(tenv* env) {
   
   float food_scale = mode->const_food_scale ? 1.0f : gdata->data.gsc;
 
-  // Foods: only the cells overlapping the viewport (plus one cell of margin
-  // for float/eaten movement), then the exact AABB check.
+  // Foods: only the cells overlapping the viewport, then the exact AABB check.
   tprof_begin(TPROF_FOOD_CULL);
-  int cx0 = (int)floorf((gdata->data.fpx1 - FOOD_CELL_SIZE) / FOOD_CELL_SIZE);
-  int cx1 = (int)floorf((gdata->data.fpx2 + FOOD_CELL_SIZE) / FOOD_CELL_SIZE);
-  int cy0 = (int)floorf((gdata->data.fpy1 - FOOD_CELL_SIZE) / FOOD_CELL_SIZE);
-  int cy1 = (int)floorf((gdata->data.fpy2 + FOOD_CELL_SIZE) / FOOD_CELL_SIZE);
+  int cx0 = (int)floorf(gdata->data.fpx1 / FOOD_CELL_SIZE);
+  int cx1 = (int)floorf(gdata->data.fpx2 / FOOD_CELL_SIZE);
+  int cy0 = (int)floorf(gdata->data.fpy1 / FOOD_CELL_SIZE);
+  int cy1 = (int)floorf(gdata->data.fpy2 / FOOD_CELL_SIZE);
   for (int cy = cy0; cy <= cy1; cy++) {
     for (int cx = cx0; cx <= cx1; cx++) {
       food_cell* cell = game_food_cell(gdata, cx, cy);
@@ -131,6 +133,13 @@ void redraw(tenv* env) {
             fo->rx > gdata->data.fpx2 || fo->ry > gdata->data.fpy2)
           continue;
 
+        float wx = fo->rx, wy = fo->ry;
+        if (!fo->eaten && mode->food_float) {
+          float a = fo->wsp * fo->gfr;
+          wx += mode->food_float * cosf(a) * 6;
+          wy += mode->food_float * sinf(a) * 6;
+        }
+
         float d =
             gdata->fsz[fo->cv2] * food_scale * fo->rad * mode->food_scale;
         vec3s c = mode->uniform_food_color
@@ -139,9 +148,9 @@ void redraw(tenv* env) {
                       : gdata->cg_colors[fo->cv];
 
         float fx =
-            mww2 + gdata->data.gsc * (fo->rx - gdata->data.view_xx) - d * 0.5;
+            mww2 + gdata->data.gsc * (wx - gdata->data.view_xx) - d * 0.5;
         float fy =
-            mhh2 + gdata->data.gsc * (fo->ry - gdata->data.view_yy) - d * 0.5;
+            mhh2 + gdata->data.gsc * (wy - gdata->data.view_yy) - d * 0.5;
 
         float flicker =
             mode->food_flicker ? (.5f + .5f * cosf(fo->gfr / 13)) : 0.0f;
@@ -322,7 +331,8 @@ void redraw(tenv* env) {
         int po_i = pts_len - 1;
 
         lsz *= .5;
-        float swell = (!o->cusk && o->cv == 27) ? .06f : 0;
+        float swell =
+            (show_special_eyes && !o->cusk && o->cv == 27) ? .06f : 0;
         float ix1 = 0, iy1 = 0, ix2 = 0, iy2 = 0, ax1 = 0, ay1 = 0, ax2 = 0,
               ay2 = 0;
         int bp = 0;
@@ -628,6 +638,7 @@ void redraw(tenv* env) {
           gdata->data.pbx[bp] = px;
           gdata->data.pby[bp] = py;
           gdata->data.pba[bp] = 0;
+          gdata->data.pbu[bp] = 0;
 
           if (px >= gdata->data.bpx1 && py >= gdata->data.bpy1 &&
               px <= gdata->data.bpx2 && py <= gdata->data.bpy2)
@@ -636,7 +647,8 @@ void redraw(tenv* env) {
           if (bp >= 1) {
             tx = px - lpx;
             ty = py - lpy;
-            gdata->data.pba[bp] = atan2f(ty, tx);
+            if (gdata->data.pbu[bp] || bp == 1)
+              gdata->data.pba[bp] = atan2f(ty, tx);
           }
           lpx = px;
           lpy = py;
@@ -790,14 +802,12 @@ void redraw(tenv* env) {
                 float fiy =
                     ((py - gdata->data.view_yy) * gdata->data.gsc) + mhh2;
 
-                bp_renderer_push(
+                bp_renderer_push_solid(
                     usr->r->bpr,
-                    &(bp_instance){{fix - (lsz * gdata->data.gsc + 1),
-                                    fiy - (lsz * gdata->data.gsc + 1),
-                                    (lsz * gdata->data.gsc + 1) * 2,
-                                    gdata->data.pba[(int)j]},
-                                   gdata->cg_uvs[BLANK_UV],
-                                   {0, 0, 0, a * a}});
+                    &(bp_solid_instance){{fix - (lsz * gdata->data.gsc + 1),
+                                          fiy - (lsz * gdata->data.gsc + 1),
+                                          (lsz * gdata->data.gsc + 1) * 2},
+                                         {0, 0, 0, a * a}});
               }
             }
           }
@@ -820,14 +830,12 @@ void redraw(tenv* env) {
                     float fiy =
                         ((ty - gdata->data.view_yy) * gdata->data.gsc) + mhh2;
 
-                    bp_renderer_push(
+                    bp_renderer_push_solid(
                         usr->r->bpr,
-                        &(bp_instance){{fix - (lsz * gdata->data.gsc + 1),
-                                        fiy - (lsz * gdata->data.gsc + 1),
-                                        (lsz * gdata->data.gsc + 1) * 2,
-                                        gdata->data.pba[(int)j]},
-                                       gdata->cg_uvs[BLANK_UV],
-                                       {0, 0, 0, a * a}});
+                        &(bp_solid_instance){{fix - (lsz * gdata->data.gsc + 1),
+                                              fiy - (lsz * gdata->data.gsc + 1),
+                                              (lsz * gdata->data.gsc + 1) * 2},
+                                             {0, 0, 0, a * a}});
                   }
                 }
 
@@ -839,13 +847,12 @@ void redraw(tenv* env) {
                 int cg_id = o->cusk_data[(int)j % o->cusk_len];
                 vec3s* cg_col = gdata->cg_colors + cg_id;
 
-                bp_renderer_push(
+                bp_renderer_push_solid(
                     usr->r->bpr,
-                    &(bp_instance){
+                    &(bp_solid_instance){
                         {fix - (gdata->data.gsc * lsz),
                          fiy - (gdata->data.gsc * lsz),
-                         gdata->data.gsc * 2 * lsz, gdata->data.pba[(int)j]},
-                        gdata->cg_uvs[BLANK_UV],
+                         gdata->data.gsc * 2 * lsz},
                         {cg_col->r, cg_col->g, cg_col->b, a}});
               }
           } else {
@@ -866,14 +873,12 @@ void redraw(tenv* env) {
                     float fiy =
                         ((ty - gdata->data.view_yy) * gdata->data.gsc) + mhh2;
 
-                    bp_renderer_push(
+                    bp_renderer_push_solid(
                         usr->r->bpr,
-                        &(bp_instance){{fix - (lsz * gdata->data.gsc + 1),
-                                        fiy - (lsz * gdata->data.gsc + 1),
-                                        (lsz * gdata->data.gsc + 1) * 2,
-                                        gdata->data.pba[(int)j]},
-                                       gdata->cg_uvs[BLANK_UV],
-                                       {0, 0, 0, a * a}});
+                        &(bp_solid_instance){{fix - (lsz * gdata->data.gsc + 1),
+                                              fiy - (lsz * gdata->data.gsc + 1),
+                                              (lsz * gdata->data.gsc + 1) * 2},
+                                             {0, 0, 0, a * a}});
                   }
                 }
 
@@ -888,13 +893,15 @@ void redraw(tenv* env) {
                         ->default_skins[o->cv][1 + ((int)j % default_skin_len)];
                 vec3s* cg_col = gdata->cg_colors + cg_id;
 
-                bp_renderer_push(
+                float tsz = lsz;
+                if (swell > 0 && j < 4) tsz *= 1 + (4 - j) * swell;
+
+                bp_renderer_push_solid(
                     usr->r->bpr,
-                    &(bp_instance){
-                        {fix - (gdata->data.gsc * lsz),
-                         fiy - (gdata->data.gsc * lsz),
-                         gdata->data.gsc * 2 * lsz, gdata->data.pba[(int)j]},
-                        gdata->cg_uvs[BLANK_UV],
+                    &(bp_solid_instance){
+                        {fix - (gdata->data.gsc * tsz),
+                         fiy - (gdata->data.gsc * tsz),
+                         gdata->data.gsc * 2 * tsz},
                         {cg_col->r, cg_col->g, cg_col->b, a}});
               }
           }
@@ -912,14 +919,12 @@ void redraw(tenv* env) {
                 float fiy =
                     ((py - gdata->data.view_yy) * gdata->data.gsc) + mhh2;
 
-                bp_renderer_push(
+                bp_renderer_push_solid(
                     usr->r->bpr,
-                    &(bp_instance){{fix - (lsz * gdata->data.gsc + 1),
-                                    fiy - (lsz * gdata->data.gsc + 1),
-                                    (lsz * gdata->data.gsc + 1) * 2,
-                                    gdata->data.pba[(int)j]},
-                                   gdata->cg_uvs[BLANK_UV],
-                                   {0, 0, 0, a * a}});
+                    &(bp_solid_instance){{fix - (lsz * gdata->data.gsc + 1),
+                                          fiy - (lsz * gdata->data.gsc + 1),
+                                          (lsz * gdata->data.gsc + 1) * 2},
+                                         {0, 0, 0, a * a}});
               }
             }
           }
@@ -942,14 +947,12 @@ void redraw(tenv* env) {
                     float fiy =
                         ((ty - gdata->data.view_yy) * gdata->data.gsc) + mhh2;
 
-                    bp_renderer_push(
+                    bp_renderer_push_solid(
                         usr->r->bpr,
-                        &(bp_instance){{fix - (lsz * gdata->data.gsc + 1),
-                                        fiy - (lsz * gdata->data.gsc + 1),
-                                        (lsz * gdata->data.gsc + 1) * 2,
-                                        gdata->data.pba[(int)j]},
-                                       gdata->cg_uvs[BLANK_UV],
-                                       {0, 0, 0, a * a}});
+                        &(bp_solid_instance){{fix - (lsz * gdata->data.gsc + 1),
+                                              fiy - (lsz * gdata->data.gsc + 1),
+                                              (lsz * gdata->data.gsc + 1) * 2},
+                                             {0, 0, 0, a * a}});
                   }
                 }
 
@@ -961,13 +964,12 @@ void redraw(tenv* env) {
                 int cg_id = o->cusk_data[0];
                 vec3s* cg_col = gdata->cg_colors + cg_id;
 
-                bp_renderer_push(
+                bp_renderer_push_solid(
                     usr->r->bpr,
-                    &(bp_instance){
+                    &(bp_solid_instance){
                         {fix - (gdata->data.gsc * lsz),
                          fiy - (gdata->data.gsc * lsz),
-                         gdata->data.gsc * 2 * lsz, gdata->data.pba[(int)j]},
-                        gdata->cg_uvs[BLANK_UV],
+                         gdata->data.gsc * 2 * lsz},
                         {cg_col->r, cg_col->g, cg_col->b, a * a}});
               }
           } else {
@@ -988,14 +990,12 @@ void redraw(tenv* env) {
                     float fiy =
                         ((ty - gdata->data.view_yy) * gdata->data.gsc) + mhh2;
 
-                    bp_renderer_push(
+                    bp_renderer_push_solid(
                         usr->r->bpr,
-                        &(bp_instance){{fix - (lsz * gdata->data.gsc + 1),
-                                        fiy - (lsz * gdata->data.gsc + 1),
-                                        (lsz * gdata->data.gsc + 1) * 2,
-                                        gdata->data.pba[(int)j]},
-                                       gdata->cg_uvs[BLANK_UV],
-                                       {0, 0, 0, a}});
+                        &(bp_solid_instance){{fix - (lsz * gdata->data.gsc + 1),
+                                              fiy - (lsz * gdata->data.gsc + 1),
+                                              (lsz * gdata->data.gsc + 1) * 2},
+                                             {0, 0, 0, a}});
                   }
                 }
 
@@ -1007,13 +1007,15 @@ void redraw(tenv* env) {
                 int cg_id = gdata->default_skins[o->cv][1];
                 vec3s* cg_col = gdata->cg_colors + cg_id;
 
-                bp_renderer_push(
+                float tsz = lsz;
+                if (swell > 0 && j < 4) tsz *= 1 + (4 - j) * swell;
+
+                bp_renderer_push_solid(
                     usr->r->bpr,
-                    &(bp_instance){
-                        {fix - (gdata->data.gsc * lsz),
-                         fiy - (gdata->data.gsc * lsz),
-                         gdata->data.gsc * 2 * lsz, gdata->data.pba[(int)j]},
-                        gdata->cg_uvs[BLANK_UV],
+                    &(bp_solid_instance){
+                        {fix - (gdata->data.gsc * tsz),
+                         fiy - (gdata->data.gsc * tsz),
+                         gdata->data.gsc * 2 * tsz},
                         {cg_col->r, cg_col->g, cg_col->b, a}});
               }
           }
@@ -1072,11 +1074,10 @@ void redraw(tenv* env) {
               float fix = ((px - gdata->data.view_xx) * gdata->data.gsc) + mww2;
               float fiy = ((py - gdata->data.view_yy) * gdata->data.gsc) + mhh2;
 
-              bp_renderer_push(
+              bp_renderer_push_solid(
                   usr->r->bpr,
-                  &(bp_instance){{fix - dsz, fiy - dsz, dsz * 2, 0},
-                                 gdata->cg_uvs[BLANK_UV],
-                                 {1, 1, 1, alpha * 0.5f}});
+                  &(bp_solid_instance){{fix - dsz, fiy - dsz, dsz * 2},
+                                       {1, 1, 1, alpha * 0.5f}});
             }
         }
 
@@ -1395,7 +1396,7 @@ void redraw(tenv* env) {
         float er = 6;         // o->er
         default_skin_data* dfs = gdata->dfs + ((1 - o->cusk) * (1 + o->cv));
         float pr = dfs->pr;
-        bool slg = !o->cusk && o->cv == 41;
+        bool slg = show_special_eyes && !o->cusk && o->cv == 41;
         if (slg) {
           ed = 34 * ssc;
           esp = 14 * ssc;
@@ -1413,7 +1414,7 @@ void redraw(tenv* env) {
             (!o->cusk && o->cv >= 0 && o->cv < NUM_DEFAULT_SKINS)
                 ? &antenna_skins[o->cv]
                 : NULL;
-        if (ant && ant->bulb_w > 0) {
+        if (show_antennas && ant && ant->bulb_w > 0) {
           antenna_step(&o->ant, hx, hy, fang, ssc, ant->jc, false, 0.0f);
           antenna_draw(usr->r->bpr, &o->ant, ant, mww2, mhh2,
                        gdata->data.view_xx, gdata->data.view_yy,
@@ -1430,11 +1431,11 @@ void redraw(tenv* env) {
           float qh = 88 * m;
           for (int side = -1; side <= 1; side += 2) {
             float ox0 =
-                hxs + (ca * 13 +
+                hxs + (ca * 13 * ssc +
                        cosf(fang + side * PI / 2) * (6 * ssc + .5f)) *
                           gdata->data.gsc;
             float oy0 =
-                hys + (sa * 13 +
+                hys + (sa * 13 * ssc +
                        sinf(fang + side * PI / 2) * (6 * ssc + .5f)) *
                           gdata->data.gsc;
             float bang = fang + side * .4f;
@@ -1452,8 +1453,8 @@ void redraw(tenv* env) {
 
         float ex;
         float ey;
-        bool jelly = !o->cusk && o->cv == 40;
-        bool one_eye = !o->cusk && o->cv == 27;
+        bool jelly = show_special_eyes && !o->cusk && o->cv == 40;
+        bool one_eye = show_special_eyes && !o->cusk && o->cv == 27;
         if (one_eye) {
           float eoa = o->dead_amt == 0 ? 1.0f : sqrtf(1 - o->dead_amt);
           float eex = mww2 + (hx - gdata->data.view_xx + cosf(fang) * 3 * ssc) *
@@ -1466,7 +1467,21 @@ void redraw(tenv* env) {
           float pey = mhh2 + (hy - gdata->data.view_yy +
                               sinf(fang) * (3.15f * ssc) + o->rey * ssc) *
                                  gdata->data.gsc;
-          draw_one_eye(usr->r->bpr, eex, eey, pex, pey, ssc, gdata->data.gsc, eoa);
+          if (mode->render_mode != 0) {
+            float esz = 29 * ssc * gdata->data.gsc;
+            float psz = 14 * ssc * gdata->data.gsc;
+            bp_renderer_push_solid(
+                usr->r->bpr,
+                &(bp_solid_instance){{eex - esz * .5f, eey - esz * .5f, esz},
+                                     {1, 1, 1, eoa}});
+            bp_renderer_push_solid(
+                usr->r->bpr,
+                &(bp_solid_instance){{pex - psz * .5f, pey - psz * .5f, psz},
+                                     {0, 0, 0, eoa}});
+          } else {
+            draw_one_eye(usr->r->bpr, eex, eey, pex, pey, ssc, gdata->data.gsc,
+                         eoa);
+          }
         } else if (jelly) {
           static const vec4s MOUTH_UV = {0.875f, 0.714285714f, 0.125f,
                                          0.142857143f};
@@ -1509,65 +1524,62 @@ void redraw(tenv* env) {
           ex = cosf(fang) * ed + cosf(fang - PI / 2) * (esp + .5);
           ey = sinf(fang) * ed + sinf(fang - PI / 2) * (esp + .5);
 
-          bp_renderer_push(
+          bp_renderer_push_solid(
               usr->r->bpr,
-              &(bp_instance){
+              &(bp_solid_instance){
                   {(mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc) -
                        iris_r,
                    (mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc) -
                        iris_r,
-                   iris_r * 2, 0},
-                  gdata->cg_uvs[BLANK_UV],
+                   iris_r * 2},
                   {dfs->ec.r, dfs->ec.g, dfs->ec.b, ea}});
 
           ex = cosf(fang) * ed + cosf(fang + PI / 2) * (esp + .5);
           ey = sinf(fang) * ed + sinf(fang + PI / 2) * (esp + .5);
 
-          bp_renderer_push(
+          bp_renderer_push_solid(
               usr->r->bpr,
-              &(bp_instance){
+              &(bp_solid_instance){
                   {(mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc) -
                        iris_r,
                    (mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc) -
                        iris_r,
-                   iris_r * 2, 0},
-                  gdata->cg_uvs[BLANK_UV],
+                   iris_r * 2},
                   {dfs->ec.r, dfs->ec.g, dfs->ec.b, ea}});
 
           ex = cosf(fang) * (ed + .5) + o->rex * ssc + cosf(fang - PI / 2) * esp;
           ey = sinf(fang) * (ed + .5) + o->rey * ssc + sinf(fang - PI / 2) * esp;
 
-          bp_renderer_push(
+          bp_renderer_push_solid(
               usr->r->bpr,
-              &(bp_instance){
+              &(bp_solid_instance){
                   {(mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc) -
                        pupil_r,
                    (mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc) -
                        pupil_r,
-                   pupil_r * 2, 0},
-                  gdata->cg_uvs[BLANK_UV],
+                   pupil_r * 2},
                   {dfs->ppc.r, dfs->ppc.g, dfs->ppc.b, ea}});
 
           ex = cosf(fang) * (ed + .5) + o->rex * ssc + cosf(fang + PI / 2) * esp;
           ey = sinf(fang) * (ed + .5) + o->rey * ssc + sinf(fang + PI / 2) * esp;
 
-          bp_renderer_push(
+          bp_renderer_push_solid(
               usr->r->bpr,
-              &(bp_instance){
+              &(bp_solid_instance){
                   {(mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc) -
                        pupil_r,
                    (mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc) -
                        pupil_r,
-                   pupil_r * 2, 0},
-                  gdata->cg_uvs[BLANK_UV],
+                   pupil_r * 2},
                   {dfs->ppc.r, dfs->ppc.g, dfs->ppc.b, ea}});
         }
 
         if (!one_eye && mode->show_accessories &&
             o->accessory < NUM_ACCESSORIES) {
           accessory_data* acc = gdata->accessories + o->accessory;
-          ex = acc->of * cosf(fang) * ed;
-          ey = acc->of * sinf(fang) * ed;
+          float acc_dist = ed + (acc->of - 1.0f) * 6.0f * ssc;
+          ex = acc_dist * cosf(fang);
+          ey = acc_dist * sinf(fang);
           m = lsz * gdata->data.gsc * acc->sc;
           float acx = mww2 + (ex + hx - gdata->data.view_xx) * gdata->data.gsc;
           float acy = mhh2 + (ey + hy - gdata->data.view_yy) * gdata->data.gsc;

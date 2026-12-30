@@ -116,6 +116,22 @@ typedef struct user_settings {
   int extra_swapchain_images;  // legacy, ignored
   int frame_limit_hz;         // frame limiter target, 0 = panel max
   int kill_photo_aspect;      // 0 1:1, 1 16:9, 2 20:9, 3 19.5:9, 4 16:10, 5 4:3, 6 3:2
+  bool show_antennas[2];
+  bool show_special_eyes[2];
+  int ntl_tag_id;
+  char ntl_tag_pass[40];
+  bool show_ntl_tags;
+  int ntl_tag_visibility;
+  bool ntl_team_enabled;
+  char ntl_team_id[64];
+  char ntl_auth_key[64];
+  char ntl_client_id[16];
+  vec2 team_list_pos;
+  float team_list_scale;
+  float team_list_opacity;
+  vec2 team_chat_pos;
+  float team_chat_scale;
+  float team_chat_opacity;
 } user_settings;
 
 // Settings file layout: a small header followed by the struct. The size lets

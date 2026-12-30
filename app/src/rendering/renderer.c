@@ -483,9 +483,9 @@ void renderer_clear_instances(renderer* r) {
   r->fdr->num_instances = 0;
   r->fdr->num_p_instances = 0;
   r->bsta->num_instances = 0;
-  r->bpr->num_instances = 0;
+  bp_renderer_clear(r->bpr);
   r->bstb->num_instances = 0;
-  r->astr->num_instances = 0;
+  bp_renderer_clear(r->astr);
   r->cr->num_instances = 0;
 }
 

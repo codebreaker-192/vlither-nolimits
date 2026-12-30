@@ -126,6 +126,27 @@ void user_settings_default(user_settings* usr_settings) {
   usr_settings->modes[1].render_mode = 1;
   usr_settings->modes[1].const_food_scale = false;
 
+  usr_settings->show_antennas[0] = true;
+  usr_settings->show_antennas[1] = false;
+  usr_settings->show_special_eyes[0] = true;
+  usr_settings->show_special_eyes[1] = false;
+  usr_settings->ntl_tag_id = -1;
+  usr_settings->ntl_tag_pass[0] = '\0';
+  usr_settings->show_ntl_tags = false;
+  usr_settings->ntl_tag_visibility = 0;
+  usr_settings->ntl_team_enabled = false;
+  usr_settings->ntl_team_id[0] = '\0';
+  usr_settings->ntl_auth_key[0] = '\0';
+  usr_settings->ntl_client_id[0] = '\0';
+  usr_settings->team_list_pos[0] = 0.75f;
+  usr_settings->team_list_pos[1] = 0.48f;
+  usr_settings->team_list_scale = 1.0f;
+  usr_settings->team_list_opacity = 1.0f;
+  usr_settings->team_chat_pos[0] = 0.02f;
+  usr_settings->team_chat_pos[1] = 0.50f;
+  usr_settings->team_chat_scale = 1.0f;
+  usr_settings->team_chat_opacity = 0.9f;
+
   usr_settings->hotkeys[HOTKEY_HUD] = (hotkey){GLFW_KEY_H, true, 0, "HUD"};
   usr_settings->hotkeys[HOTKEY_SHOW_NAMES] =
       (hotkey){GLFW_KEY_P, true, 0, "Show names"};
@@ -306,6 +327,16 @@ void read_user_settings(user_settings* usr_settings) {
   if (usr_settings->zoom_mode < 0 || usr_settings->zoom_mode > 2) {
     usr_settings->zoom_mode = 1;
   }
+  if (usr_settings->bot_radius_mult < 10) {
+    usr_settings->bot_radius_mult = 10;
+  } else if (usr_settings->bot_radius_mult > 40) {
+    usr_settings->bot_radius_mult = 40;
+  }
+  if (usr_settings->bot_follow_circle_score < 1000) {
+    usr_settings->bot_follow_circle_score = 1000;
+  } else if (usr_settings->bot_follow_circle_score > 6000) {
+    usr_settings->bot_follow_circle_score = 6000;
+  }
   for (int i = 0; i < 2; i++) {
     if (usr_settings->hud.joystick_pos[i] < 0 || usr_settings->hud.joystick_pos[i] > 1)
       usr_settings->hud.joystick_pos[i] = i ? 0.72f : 0.18f;
@@ -401,6 +432,38 @@ void read_user_settings(user_settings* usr_settings) {
     usr_settings->hud.stats_scale = 1.0f;
   if (usr_settings->hud.krs_scale < 0.4f || usr_settings->hud.krs_scale > 2.5f)
     usr_settings->hud.krs_scale = 1.0f;
+  if (usr_settings->team_list_pos[0] == 0 &&
+      usr_settings->team_list_pos[1] == 0) {
+    usr_settings->team_list_pos[0] = 0.75f;
+    usr_settings->team_list_pos[1] = 0.48f;
+  }
+  for (int i = 0; i < 2; i++) {
+    if (usr_settings->team_list_pos[i] < 0 ||
+        usr_settings->team_list_pos[i] > 1)
+      usr_settings->team_list_pos[i] = i ? 0.48f : 0.75f;
+  }
+  if (usr_settings->team_list_scale < 0.4f ||
+      usr_settings->team_list_scale > 2.5f)
+    usr_settings->team_list_scale = 1.0f;
+  if (usr_settings->team_list_opacity < 0.01f ||
+      usr_settings->team_list_opacity > 1)
+    usr_settings->team_list_opacity = 1.0f;
+  if (usr_settings->team_chat_pos[0] == 0 &&
+      usr_settings->team_chat_pos[1] == 0) {
+    usr_settings->team_chat_pos[0] = 0.02f;
+    usr_settings->team_chat_pos[1] = 0.50f;
+  }
+  for (int i = 0; i < 2; i++) {
+    if (usr_settings->team_chat_pos[i] < 0 ||
+        usr_settings->team_chat_pos[i] > 1)
+      usr_settings->team_chat_pos[i] = i ? 0.50f : 0.02f;
+  }
+  if (usr_settings->team_chat_scale < 0.4f ||
+      usr_settings->team_chat_scale > 2.5f)
+    usr_settings->team_chat_scale = 1.0f;
+  if (usr_settings->team_chat_opacity < 0.01f ||
+      usr_settings->team_chat_opacity > 1)
+    usr_settings->team_chat_opacity = 0.9f;
   if (usr_settings->kill_photo_format < 0 ||
       usr_settings->kill_photo_format > 1)
     usr_settings->kill_photo_format = 0;

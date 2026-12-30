@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../network/ntl_team.h"
 #include "../ui/ui_atlas_rects.h"
 #include "../user.h"
 
@@ -386,8 +387,26 @@ void touch_controls_update(touch_controls* controls, tenv* env) {
     case TOUCH_CONTROL_ARROW: {
       if (has_steer) {
         if (!controls->tracking) {
-          controls->origin[0] = steer[0];
-          controls->origin[1] = steer[1];
+          game_data* gdata = &env->usr->gdata;
+          snake* me = get_snake(gdata, gdata->data.snake_id);
+          vec2 dir = {controls->aim[0], controls->aim[1]};
+          float radius = size[1] * 0.06f;
+          if (me) {
+            dir[0] = cosf(me->eang);
+            dir[1] = sinf(me->eang);
+            radius = 58.0f * me->sc * gdata->data.gsc;
+          } else {
+            float len = sqrtf(dir[0] * dir[0] + dir[1] * dir[1]);
+            if (len > 0.001f) {
+              dir[0] /= len;
+              dir[1] /= len;
+            } else {
+              dir[0] = 1.0f;
+              dir[1] = 0.0f;
+            }
+          }
+          controls->origin[0] = steer[0] - dir[0] * radius;
+          controls->origin[1] = steer[1] - dir[1] * radius;
         }
         controls->current[0] = steer[0];
         controls->current[1] = steer[1];
@@ -769,6 +788,8 @@ static vec2* _target_pos(touch_controls* controls, user_settings* usrs) {
   if (t == 5) return &usrs->hud.stats_pos;
   if (t == 6) return &usrs->hud.krs_pos;
   if (t == 7) return &usrs->hud.zoom_minus_pos;
+  if (t == 8) return &usrs->team_list_pos;
+  if (t == 9) return &usrs->team_chat_pos;
   if (t >= 10 && t - 10 < NUM_HOTKEYS) return &usrs->hud.hotkey_pos[t - 10];
   return NULL;
 }
@@ -882,6 +903,56 @@ static void _krs_rect(tenv* env, vec2 min, vec2 max) {
   max[1] = min[1] + line.y;
 }
 
+static void _team_list_rect(tenv* env, vec2 min, vec2 max) {
+  tuser_data* usr = env->usr;
+  user_settings* usrs = &usr->usrs;
+  min[0] = usrs->team_list_pos[0] * env->ctx->size[0];
+  min[1] = usrs->team_list_pos[1] * env->ctx->size[1];
+  float tl_font_px =
+      usr->imgui_data.mono_font[usrs->lb_font_size]->LegacySize * 1.05f *
+      usrs->team_list_scale;
+  igPushFont(usr->imgui_data.mono_font[usrs->lb_font_size], tl_font_px);
+  ImVec2 sample_sz;
+  igCalcTextSize(&sample_sz, "FPS: 120 @ 99(99) ms @ 9.9 K/m", NULL, false, -1);
+  float lh = igGetTextLineHeight();
+  float line_step = lh * 1.15f;
+  float max_w = sample_sz.x + lh * 0.44f + 14.0f;
+  int lines = 0;
+  ntl_team_member team[NTL_TEAM_MAX];
+  int team_n = ntl_team_get_members(team, NTL_TEAM_MAX);
+  for (int i = 0; i < team_n; i++) {
+    if (usrs->ipv4[0] == '\0' || strcmp(team[i].srv, usrs->ipv4) != 0) continue;
+    lines += (team[i].dt[0] != '\0') ? 2 : 1;
+  }
+  if (lines < 3) lines = 3;
+  igPopFont();
+  max[0] = min[0] + max_w;
+  max[1] = min[1] + line_step * (float)lines;
+}
+
+static void _team_chat_rect(tenv* env, vec2 min, vec2 max) {
+  tuser_data* usr = env->usr;
+  user_settings* usrs = &usr->usrs;
+  min[0] = usrs->team_chat_pos[0] * env->ctx->size[0];
+  min[1] = usrs->team_chat_pos[1] * env->ctx->size[1];
+  float tc_font_px =
+      usr->imgui_data.mono_font[usrs->lb_font_size]->LegacySize * 1.0f *
+      usrs->team_chat_scale;
+  igPushFont(usr->imgui_data.mono_font[usrs->lb_font_size], tc_font_px);
+  ImVec2 sample_sz;
+  igCalcTextSize(&sample_sz, "Player: sample chat message", NULL, false, -1);
+  float line_step = igGetTextLineHeight() * 1.15f;
+  int msg_n = ntl_team_get_chat(NULL, 0);
+  (void)msg_n;
+  ntl_team_chat_msg msgs[NTL_CHAT_MAX];
+  int show_n = ntl_team_get_chat(msgs, NTL_CHAT_MAX);
+  if (show_n > 6) show_n = 6;
+  if (show_n < 2) show_n = 2;
+  igPopFont();
+  max[0] = min[0] + sample_sz.x;
+  max[1] = min[1] + line_step * (float)(show_n + 1);
+}
+
 // Bounding box of the selectable HUD blocks, used by the editor.
 static void _block_rect(tenv* env, int target, vec2 min, vec2 max) {
   user_settings* usrs = &env->usr->usrs;
@@ -899,6 +970,10 @@ static void _block_rect(tenv* env, int target, vec2 min, vec2 max) {
     _stats_rect(env, min, max);
   } else if (target == 6) {
     _krs_rect(env, min, max);
+  } else if (target == 8) {
+    _team_list_rect(env, min, max);
+  } else if (target == 9) {
+    _team_chat_rect(env, min, max);
   } else {
     min[0] = min[1] = max[0] = max[1] = 0;
   }
@@ -998,6 +1073,17 @@ void touch_controls_edit_update(touch_controls* controls, tenv* env) {
     }
   }
 
+  if (usrs->ntl_team_enabled) {
+    for (int tb = 8; tb <= 9; tb++) {
+      vec2 min, max;
+      _block_rect(env, tb, min, max);
+      if (_inside(pos, min, max)) {
+        _start_drag(controls, env, tb, pos);
+        return;
+      }
+    }
+  }
+
   for (int b = 3; b <= 6; b++) {
     vec2 min, max;
     _block_rect(env, b, min, max);
@@ -1043,6 +1129,8 @@ static float* _selected_scale(touch_controls* controls, user_settings* usrs) {
   if (t == 4) return &usrs->hud.lb_scale;
   if (t == 5) return &usrs->hud.stats_scale;
   if (t == 6) return &usrs->hud.krs_scale;
+  if (t == 8) return &usrs->team_list_scale;
+  if (t == 9) return &usrs->team_chat_scale;
   if (t >= 10 && t - 10 < NUM_HOTKEYS)
     return &usrs->hud.hotkey_scale[t - 10];
   return NULL;
@@ -1057,6 +1145,8 @@ static float* _selected_opacity(touch_controls* controls, user_settings* usrs) {
   if (t == 4) return &usrs->hud.lb_opacity;
   if (t == 5) return &usrs->hud.stats_opacity;
   if (t == 6) return &usrs->hud.krs_opacity;
+  if (t == 8) return &usrs->team_list_opacity;
+  if (t == 9) return &usrs->team_chat_opacity;
   if (t >= 10 && t - 10 < NUM_HOTKEYS)
     return &usrs->hud.hotkey_opacity[t - 10];
   return NULL;
@@ -1108,6 +1198,16 @@ void touch_controls_edit_draw(touch_controls* controls, tenv* env) {
                        (ImVec2){max[0], max[1]},
                        controls->selected_target == b ? selected : outline,
                        4.0f, 0, 2.0f);
+  }
+  if (usrs->ntl_team_enabled) {
+    for (int tb = 8; tb <= 9; tb++) {
+      vec2 min, max;
+      _block_rect(env, tb, min, max);
+      ImDrawList_AddRect(draw, (ImVec2){min[0], min[1]},
+                         (ImVec2){max[0], max[1]},
+                         controls->selected_target == tb ? selected : outline,
+                         4.0f, 0, 2.0f);
+    }
   }
 
   for (int i = 0; i < NUM_HOTKEYS; i++) {
@@ -1279,6 +1379,14 @@ void touch_controls_edit_draw(touch_controls* controls, tenv* env) {
   igSetCursorPosY(y);
   if (igButton("Reset HUD", (ImVec2){done_w, btn_h})) {
     hud_layout_default(&usrs->hud);
+    usrs->team_list_pos[0] = 0.75f;
+    usrs->team_list_pos[1] = 0.48f;
+    usrs->team_list_scale = 1.0f;
+    usrs->team_list_opacity = 1.0f;
+    usrs->team_chat_pos[0] = 0.02f;
+    usrs->team_chat_pos[1] = 0.50f;
+    usrs->team_chat_scale = 1.0f;
+    usrs->team_chat_opacity = 0.9f;
     controls->selected_target = -1;
   }
   _record_ui_rect(controls);

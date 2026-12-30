@@ -598,7 +598,7 @@ static food_cell* food_cell_create(game_data* gdata, int cx, int cy) {
       cell->used = true;
       cell->cx = cx;
       cell->cy = cy;
-      cell->slots = tdarray_create(int);
+      if (!cell->slots) cell->slots = tdarray_create(int);
       return cell;
     }
     if (cell->cx == cx && cell->cy == cy) return cell;
@@ -829,7 +829,7 @@ void game_data_destroy(tenv* env) {
   tdarray_destroy(gdata->data.free_food_slots);
   tdarray_destroy(gdata->data.alive_food_slots);
   for (int i = 0; i < gdata->data.food_cell_count; i++) {
-    if (gdata->data.food_cells[i].used)
+    if (gdata->data.food_cells[i].slots)
       tdarray_destroy(gdata->data.food_cells[i].slots);
   }
   free(gdata->data.food_cells);

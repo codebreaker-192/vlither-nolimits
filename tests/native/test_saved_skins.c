@@ -53,3 +53,18 @@ TEST(saved_skins_add_dedup_and_remove) {
   ASSERT_TRUE(saved_skins_remove(i3));
   ASSERT_TRUE(saved_skins_remove(i1));
 }
+
+TEST(saved_skins_set_accessory_updates_and_validates) {
+  int idx = saved_skins_add("zzz123", NO_ACCESSORY);
+  ASSERT_TRUE(idx >= 0);
+  ASSERT_TRUE(saved_skins_set_accessory(idx, 7));
+  const saved_skin* sv = saved_skins_get(idx);
+  ASSERT_TRUE(sv != NULL);
+  ASSERT_EQ_INT(7, sv->accessory);
+  ASSERT_TRUE(saved_skins_set_accessory(idx, NUM_ACCESSORIES));
+  sv = saved_skins_get(idx);
+  ASSERT_EQ_INT(NO_ACCESSORY, sv->accessory);
+  ASSERT_TRUE(!saved_skins_set_accessory(-1, 1));
+  ASSERT_TRUE(!saved_skins_set_accessory(idx + 10, 1));
+  ASSERT_TRUE(saved_skins_remove(idx));
+}

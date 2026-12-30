@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "game/kill_screenshots.h"
+#include "network/ntl_team.h"
 #include "network/server.h"
 #include "game/loop.h"
 
@@ -32,15 +33,22 @@ static tuser_data* text_usr = NULL;
 // app glue.
 extern struct android_app* g_android_app;
 
-static __thread bool tjni_attached_by_us = false;
+static _Thread_local bool tjni_attached_by_us = false;
 
 JNIEnv* tandroid_jni_env(void) {
   if (!g_android_app || !g_android_app->activity) return NULL;
-  return jni_env_acquire(g_android_app->activity->vm, &tjni_attached_by_us);
+  JavaVM* vm = g_android_app->activity->vm;
+  JNIEnv* env = jni_env_acquire(vm, &tjni_attached_by_us);
+  if (env && (*env)->PushLocalFrame(env, 32) != 0) {
+    (*env)->ExceptionClear(env);
+    jni_env_release(vm, &tjni_attached_by_us);
+    return NULL;
+  }
+  return env;
 }
 
 void tandroid_jni_env_release(JNIEnv* env) {
-  (void)env;
+  if (env) (*env)->PopLocalFrame(env, NULL);
   JavaVM* vm = (g_android_app && g_android_app->activity)
                    ? g_android_app->activity->vm
                    : NULL;
@@ -65,9 +73,19 @@ static void _apply_pending_text_submit(void) {
     text_usr->usrs.ipv4[MAX_IPV4_LEN] = 0;
     // A hand-written address is no longer the card picked from the list.
     server_list_clear_selection();
-  } else {
+  } else if (field == 2) {
     strncpy(text_usr->usrs.skin_code, text, MAX_SKIN_CODE_LEN);
     text_usr->usrs.skin_code[MAX_SKIN_CODE_LEN] = 0;
+  } else if (field == 3) {
+    strncpy(text_usr->usrs.ntl_team_id, text,
+            sizeof(text_usr->usrs.ntl_team_id) - 1);
+    text_usr->usrs.ntl_team_id[sizeof(text_usr->usrs.ntl_team_id) - 1] = 0;
+  } else if (field == 4) {
+    strncpy(text_usr->usrs.ntl_auth_key, text,
+            sizeof(text_usr->usrs.ntl_auth_key) - 1);
+    text_usr->usrs.ntl_auth_key[sizeof(text_usr->usrs.ntl_auth_key) - 1] = 0;
+  } else if (field == 5) {
+    ntl_team_send_chat(text);
   }
 }
 
@@ -326,6 +344,7 @@ void trender(tenv* env) {
 #ifdef __ANDROID__
   _apply_pending_text_submit();
   _apply_pending_skin_import();
+  ntl_team_tick(env);
 #endif
 
   // Apply a pending Render Scale change before anything draws this frame.

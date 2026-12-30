@@ -3,6 +3,7 @@
 
 
 #include "../game/kill_screenshots.h"
+#include "../network/ntl_team.h"
 #include "../network/server.h"
 #include "../user.h"
 
@@ -226,6 +227,8 @@ static void settings_draw_mode(tenv* env, int mode_index,
         igAlignTextToFramePadding();
         igText("Show accessories");
         igAlignTextToFramePadding();
+        igText("Show antennas");
+        igAlignTextToFramePadding();
         igText("Show shadows");
         igAlignTextToFramePadding();
         igText("Death effect");
@@ -249,6 +252,8 @@ static void settings_draw_mode(tenv* env, int mode_index,
         igAlignTextToFramePadding();
         igText("Food scale");
         igAlignTextToFramePadding();
+        igText("Special eyes");
+        igAlignTextToFramePadding();
         igText("Food float");
         igAlignTextToFramePadding();
         igText("Food flicker");
@@ -260,6 +265,7 @@ static void settings_draw_mode(tenv* env, int mode_index,
         igTableSetColumnIndex(1);
         igCheckbox("##bg", &mode->show_background);
         igCheckbox("##acc", &mode->show_accessories);
+        igCheckbox("##antennas", &usrs->show_antennas[i]);
         igCheckbox("##shad", &mode->show_shadows);
         igCheckbox("##death effect", &mode->death_effect);
         igCheckbox("##player names outline", &mode->player_names_outline);
@@ -292,6 +298,7 @@ static void settings_draw_mode(tenv* env, int mode_index,
         igSetNextItemWidth(-1);
         igSliderFloat("##food scale", &mode->food_scale, 1.00f, 3.00f, "%.2fx",
                       ImGuiSliderFlags_AlwaysClamp);
+        igCheckbox("##special eyes", &usrs->show_special_eyes[i]);
         igCheckbox("##food float", &mode->food_float);
         igCheckbox("##food flicker", &mode->food_flicker);
         igCheckbox("##food const scale", &mode->const_food_scale);
@@ -466,6 +473,113 @@ void ui_settings(tenv* env) {
     case 1: settings_draw_general(env, tab_height); break;
     case 2: settings_draw_mode(env, 0, tab_height); break;
     case 3: settings_draw_mode(env, 1, tab_height); break;
+    case 4: {
+      bool team_conn = ntl_team_connected();
+      bool team_busy = ntl_team_connecting();
+      const char* team_status = ntl_team_status_text();
+      ImVec4 status_col = team_conn
+                              ? (ImVec4){0.35f, 0.90f, 0.45f, 1.0f}
+                              : (team_busy ? (ImVec4){0.95f, 0.80f, 0.30f, 1.0f}
+                                           : (ImVec4){0.72f, 0.72f, 0.78f, 1.0f});
+
+      igSeparatorText("NTL Team");
+      if (igBeginTable("ntl_field_value", 2, ImGuiTableFlags_None,
+                       (ImVec2){}, 0)) {
+        ImVec2 avail;
+        igGetContentRegionAvail(&avail);
+        float gap = style->ItemSpacing.x;
+        float label_w = avail.x * 0.22f;
+        float val_w = avail.x - label_w - gap * 2.0f;
+        if (val_w < 120.0f) val_w = 120.0f;
+        float half_w = (val_w - gap) * 0.5f;
+        igTableSetupColumn("##ntl_label", ImGuiTableColumnFlags_WidthFixed,
+                           label_w, 0);
+        igTableSetupColumn("##ntl_value", ImGuiTableColumnFlags_None, 0, 0);
+
+        igTableNextRow(ImGuiTableRowFlags_None, 0);
+        igTableSetColumnIndex(0);
+        igIndent(style->WindowPadding.x);
+        igAlignTextToFramePadding();
+        igText("Status");
+        igTableSetColumnIndex(1);
+        igAlignTextToFramePadding();
+        igTextColored(status_col, "%s", team_status);
+
+        igTableNextRow(ImGuiTableRowFlags_None, 0);
+        igTableSetColumnIndex(0);
+        igAlignTextToFramePadding();
+        igText("Team ID");
+        igTableSetColumnIndex(1);
+        const char* tid_label =
+            usrs->ntl_team_id[0] ? usrs->ntl_team_id : "Enter Team ID";
+        igPushStyleColor_Vec4(ImGuiCol_Button,
+                              (ImVec4){0.297f, 0.265f, 0.484f, 1.0f});
+        igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,
+                              (ImVec4){0.36f, 0.32f, 0.58f, 1.0f});
+        igPushStyleColor_Vec4(ImGuiCol_ButtonActive,
+                              (ImVec4){0.24f, 0.21f, 0.40f, 1.0f});
+        if (igButton(tid_label, (ImVec2){val_w, 0}))
+          app_open_text_dialog(3, "Team ID", usrs->ntl_team_id);
+        igPopStyleColor(3);
+
+        igTableNextRow(ImGuiTableRowFlags_None, 0);
+        igTableSetColumnIndex(0);
+        igAlignTextToFramePadding();
+        igText("Auth Key");
+        igTableSetColumnIndex(1);
+        const char* auth_label =
+            usrs->ntl_auth_key[0] ? "********" : "Enter Auth Key";
+        igPushStyleColor_Vec4(ImGuiCol_Button,
+                              (ImVec4){0.297f, 0.265f, 0.484f, 1.0f});
+        igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,
+                              (ImVec4){0.36f, 0.32f, 0.58f, 1.0f});
+        igPushStyleColor_Vec4(ImGuiCol_ButtonActive,
+                              (ImVec4){0.24f, 0.21f, 0.40f, 1.0f});
+        if (igButton(auth_label, (ImVec2){val_w, 0}))
+          app_open_text_dialog(4, "Auth Key", usrs->ntl_auth_key);
+        igPopStyleColor(3);
+
+        igTableNextRow(ImGuiTableRowFlags_None, 0);
+        igTableSetColumnIndex(0);
+        igTableSetColumnIndex(1);
+        if (usrs->ntl_team_enabled) {
+          if (igButton("Disconnect", (ImVec2){half_w, 0})) {
+            usrs->ntl_team_enabled = false;
+            ntl_team_disconnect();
+            save_user_settings(usrs);
+          }
+        } else {
+          bool can_connect = usrs->ntl_team_id[0] != '\0' &&
+                             usrs->ntl_auth_key[0] != '\0';
+          igBeginDisabled(!can_connect);
+          igPushStyleColor_Vec4(ImGuiCol_Button,
+                                (ImVec4){0.297f, 0.265f, 0.484f, 1.0f});
+          igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,
+                                (ImVec4){0.36f, 0.32f, 0.58f, 1.0f});
+          igPushStyleColor_Vec4(ImGuiCol_ButtonActive,
+                                (ImVec4){0.24f, 0.21f, 0.40f, 1.0f});
+          if (igButton("Connect", (ImVec2){half_w, 0})) {
+            usrs->ntl_team_enabled = true;
+            save_user_settings(usrs);
+            ntl_team_connect_now(env);
+          }
+          igPopStyleColor(3);
+          igEndDisabled();
+        }
+        igSameLine(0, gap);
+        if (igButton("Clear", (ImVec2){half_w, 0})) {
+          usrs->ntl_team_enabled = false;
+          usrs->ntl_team_id[0] = '\0';
+          usrs->ntl_auth_key[0] = '\0';
+          ntl_team_disconnect();
+          save_user_settings(usrs);
+        }
+
+        igIndent(-style->WindowPadding.x);
+        igEndTable();
+      }
+      break;
+    }
     case 0:
       igSeparatorText("Input & Display");
       if (igBeginTable("##controls_table", 5, ImGuiTableFlags_None,
@@ -738,12 +852,12 @@ void ui_settings(tenv* env) {
   igPopStyleVar(2);
   igEndChild();
 
-  const char* tab_names[4] = {"Input & Display", "General", "Normal Mode",
-                              "Assist Mode"};
-  float tab_width = content_width / 4.0f;
+  const char* tab_names[5] = {"Input & Display", "General", "Normal Mode",
+                              "Assist Mode", "NTL Team"};
+  float tab_width = content_width / 5.0f;
   igSetCursorPosX(margin_x);
   igSetCursorPosY(ctx->size[1] - margin_y - bar_height);
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 5; i++) {
     if (i > 0) igSameLine(0, 0);
     bool active = selected_tab == i;
     if (active) {

@@ -23,6 +23,11 @@ void game_loop(tenv* env) {
 
   if (!env->config.running) gdata->conn = DISCONNECTED;
 
+#ifdef __ANDROID__
+  static bool hud_edit_reconnected = false;
+  if (!usr->tcontrols.edit_mode) hud_edit_reconnected = false;
+#endif
+
   switch (gdata->conn) {
     case CONNECTING: {
       usr->r->global.bg_opacity = 0;
@@ -92,7 +97,15 @@ void game_loop(tenv* env) {
       if (gdata->closed) {
         game_data_reset(env);
 
-        if (gdata->restart_req) {
+        bool auto_reconnect = gdata->restart_req;
+#ifdef __ANDROID__
+        if (usr->tcontrols.edit_mode && !auto_reconnect &&
+            !hud_edit_reconnected) {
+          auto_reconnect = true;
+          hud_edit_reconnected = true;
+        }
+#endif
+        if (auto_reconnect) {
           usr->gdata.conn = CONNECTING;
           glfwSetTime(0);
           server_connect(env);

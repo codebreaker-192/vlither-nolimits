@@ -68,10 +68,17 @@ typedef struct snake {
   bool cusk;
   bool dead;
 
+  int ntl_id;
+
   antenna_chain ant;
 
   body_part* pts;
   gpt* gptz;
 } snake;
+
+static inline int snake_ntl_id(int arena_id, uint32_t session_id) {
+  return (int)((((session_id & 63u) << 10) |
+                ((uint32_t)arena_id & 1023u)) & 65535u);
+}
 
 #endif

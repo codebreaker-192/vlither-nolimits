@@ -14,6 +14,13 @@ static const vec4s EYE_UV = {0.0f, 0.857142857f, 0.125f, 0.142857143f};
 #define CS_SEGMENTS 76
 #define CS_HALF_VISIBLE 6
 #define CS_MAX_SLOTS (NUM_DEFAULT_SKINS + MAX_SAVED_SKINS)
+#define CS_BLACK_CG_ID 40
+
+typedef enum sk_screen {
+  SK_SCREEN_CAROUSEL = 0,
+  SK_SCREEN_COSMETICS = 1,
+  SK_SCREEN_BUILD = 2,
+} sk_screen;
 
 typedef struct cs_state {
   bool init;
@@ -29,7 +36,9 @@ typedef struct cs_state {
 } cs_state;
 
 static cs_state g_cs;
-static bool g_custom_mode = false;
+static sk_screen g_sk_screen = SK_SCREEN_CAROUSEL;
+static char g_code_backup[MAX_SKIN_CODE_LEN + 1];
+static uint8_t g_preview_accessory = NO_ACCESSORY;
 
 static int cs_total(void) {
   return NUM_DEFAULT_SKINS + saved_skins_count();
@@ -39,6 +48,55 @@ static int wrap_slot(int idx, int total) {
   if (total <= 0) return 0;
   int r = idx % total;
   return r < 0 ? r + total : r;
+}
+
+static int cs_selected_idx(void) {
+  return wrap_slot((int)floorf(g_cs.scroll + 0.5f), cs_total());
+}
+
+static float cs_base_unit(float screen_h) {
+  float base_unit = screen_h / 620.0f;
+  if (base_unit < 0.85f) base_unit = 0.85f;
+  if (base_unit > 2.0f) base_unit = 2.0f;
+  return base_unit;
+}
+
+static float cs_preview_step(float base_unit, float bar_w) {
+  float seg_step = 10.0f * base_unit;
+  float max_span = bar_w * 0.82f;
+  if ((float)CS_SEGMENTS * seg_step > max_span)
+    seg_step = max_span / (float)CS_SEGMENTS;
+  return seg_step;
+}
+
+static uint8_t resolve_skin_accessory(const user_settings* usrs, int slot_idx) {
+  if (slot_idx >= NUM_DEFAULT_SKINS) {
+    const saved_skin* sv = saved_skins_get(slot_idx - NUM_DEFAULT_SKINS);
+    if (sv) {
+      return sv->accessory < NUM_ACCESSORIES ? sv->accessory : NO_ACCESSORY;
+    }
+  }
+  return usrs->accessory < NUM_ACCESSORIES ? usrs->accessory : NO_ACCESSORY;
+}
+
+static void set_skin_accessory(user_settings* usrs, int slot_idx,
+                               uint8_t accessory) {
+  uint8_t acc = accessory < NUM_ACCESSORIES ? accessory : NO_ACCESSORY;
+  if (slot_idx >= NUM_DEFAULT_SKINS) {
+    saved_skins_set_accessory(slot_idx - NUM_DEFAULT_SKINS, acc);
+  } else {
+    usrs->accessory = acc;
+  }
+}
+
+static void backup_skin_code(const user_settings* usrs) {
+  strncpy(g_code_backup, usrs->skin_code, MAX_SKIN_CODE_LEN);
+  g_code_backup[MAX_SKIN_CODE_LEN] = '\0';
+}
+
+static void restore_skin_code(user_settings* usrs) {
+  strncpy(usrs->skin_code, g_code_backup, MAX_SKIN_CODE_LEN);
+  usrs->skin_code[MAX_SKIN_CODE_LEN] = '\0';
 }
 
 static void cs_sync_to_slot(int slot) {
@@ -57,22 +115,23 @@ static void cs_sync_to_slot(int slot) {
   }
 }
 
-static void draw_carousel_snake(tenv* env, int slot_idx, float center_x,
-                                float cy, float base_unit, float cssc,
-                                float phase) {
+static float draw_snake_preview(tenv* env, int slot_idx,
+                                const char* custom_code, bool black_if_empty,
+                                uint8_t acc_id, float center_x, float cy,
+                                float worm_scale, float seg_step,
+                                float wave_amp, float cssc, float phase) {
   tuser_data* usr = env->usr;
   game_data* gdata = &usr->gdata;
-  user_settings* usrs = &usr->usrs;
 
-  bool is_saved = slot_idx >= NUM_DEFAULT_SKINS;
+  bool use_custom = custom_code != NULL;
+  bool is_saved = !use_custom && slot_idx >= NUM_DEFAULT_SKINS;
   const saved_skin* sv =
       is_saved ? saved_skins_get(slot_idx - NUM_DEFAULT_SKINS) : NULL;
-  int cv = is_saved ? 0 : slot_idx;
-  int code_len = sv ? (int)strlen(sv->code) : 0;
+  const char* code = use_custom ? custom_code : (sv ? sv->code : NULL);
+  int code_len = code ? (int)strlen(code) : 0;
+  bool is_default = !use_custom && !is_saved;
+  int cv = is_default ? slot_idx : 0;
 
-  float worm_scale = 58.0f * base_unit * cssc;
-  float seg_step = 10.0f * base_unit;
-  float wave_amp = 15.0f * base_unit;
   float half_len = (float)CS_SEGMENTS * seg_step * 0.5f;
 
   float px[CS_SEGMENTS];
@@ -94,17 +153,30 @@ static void draw_carousel_snake(tenv* env, int slot_idx, float center_x,
                                     {0, 0, 0, 0.2f}});
   }
 
-  if (is_saved && sv && code_len > 0) {
-    for (int k = 0; k < CS_SEGMENTS; k++) {
-      int src_idx = (CS_SEGMENTS - 1) - k;
-      int cg_id = get_cg_id(gdata, sv->code[src_idx % code_len]);
-      if (cg_id < 0) continue;
-      bp_renderer_push(usr->r->bpr,
-                       &(bp_instance){{px[k] - worm_scale * 0.5f,
-                                       py[k] - worm_scale * 0.5f,
-                                       worm_scale, PI},
-                                      gdata->cg_uvs[cg_id],
-                                      {1.0f, 1.0f, 1.0f, 1.0f}});
+  if (code != NULL) {
+    if (code_len > 0) {
+      for (int k = 0; k < CS_SEGMENTS; k++) {
+        int src_idx = (CS_SEGMENTS - 1) - k;
+        int cg_id = get_cg_id(gdata, code[src_idx % code_len]);
+        if (cg_id < 0) continue;
+        bp_renderer_push(usr->r->bpr,
+                         &(bp_instance){{px[k] - worm_scale * 0.5f,
+                                         py[k] - worm_scale * 0.5f,
+                                         worm_scale, PI},
+                                        gdata->cg_uvs[cg_id],
+                                        {1.0f, 1.0f, 1.0f, 1.0f}});
+      }
+    } else if (black_if_empty) {
+      // Group 40 is disabled in get_cg_id() (NTL_CG_MAP[40] == '*'); render
+      // black preview using cg_uvs[40] (white cell) tinted black.
+      for (int k = 0; k < CS_SEGMENTS; k++) {
+        bp_renderer_push(usr->r->bpr,
+                         &(bp_instance){{px[k] - worm_scale * 0.5f,
+                                         py[k] - worm_scale * 0.5f,
+                                         worm_scale, PI},
+                                        gdata->cg_uvs[CS_BLACK_CG_ID],
+                                        {0.0f, 0.0f, 0.0f, 1.0f}});
+      }
     }
   } else {
     int sk_len = gdata->default_skins[cv][0];
@@ -131,7 +203,7 @@ static void draw_carousel_snake(tenv* env, int slot_idx, float center_x,
   float sa = sinf(ang);
   float ssc = worm_scale / 29.0f;
 
-  if (!is_saved && antenna_skins[cv].bulb_w > 0) {
+  if (is_default && antenna_skins[cv].bulb_w > 0) {
     const antenna_skin_data* ant = &antenna_skins[cv];
     antenna_step(&g_cs.ants[cv], hx, hy, ang, ssc, ant->jc, true,
                  phase * 23.0f);
@@ -141,9 +213,9 @@ static void draw_carousel_snake(tenv* env, int slot_idx, float center_x,
   float ed = 6.0f * ssc;
   float esp = 6.0f * ssc;
   float er = 6.0f;
-  default_skin_data* dfs = gdata->dfs + (is_saved ? 0 : (1 + cv));
+  default_skin_data* dfs = gdata->dfs + (is_default ? (1 + cv) : 0);
   float pr = dfs->pr;
-  bool slg = !is_saved && cv == 41;
+  bool slg = is_default && cv == 41;
   if (slg) {
     ed = 34.0f * ssc;
     esp = 14.0f * ssc;
@@ -172,8 +244,8 @@ static void draw_carousel_snake(tenv* env, int slot_idx, float center_x,
     }
   }
 
-  bool jelly = !is_saved && cv == 40;
-  bool one_eye = !is_saved && cv == 27;
+  bool jelly = is_default && cv == 40;
+  bool one_eye = is_default && cv == 27;
   if (jelly) {
     float mouth_size = worm_scale * 0.72f;
     float mx = hx + 5.5f * ssc * ca;
@@ -230,12 +302,9 @@ static void draw_carousel_snake(tenv* env, int slot_idx, float center_x,
     }
   }
 
-  uint8_t acc_id = (is_saved && sv && sv->accessory < NUM_ACCESSORIES)
-                       ? sv->accessory
-                       : usrs->accessory;
   if (acc_id < NUM_ACCESSORIES) {
     accessory_data* acc = gdata->accessories + acc_id;
-    float alx = acc->of * ed;
+    float alx = ed + (acc->of - 1.0f) * 6.0f * ssc;
     float m = worm_scale * 0.5f * acc->sc;
     float acx = hx + alx * ca;
     float acy = hy + alx * sa;
@@ -247,18 +316,483 @@ static void draw_carousel_snake(tenv* env, int slot_idx, float center_x,
                        {0, 0, 0, 0},
                        1.0f});
   }
+  return ang;
+}
+
+static void draw_carousel_screen(tenv* env, float margin_x, float margin_y,
+                                 float bar_w, float bar_gap,
+                                 float frame_height) {
+  tuser_data* usr = env->usr;
+  tcontext* ctx = env->ctx;
+  game_data* gdata = &usr->gdata;
+  user_settings* usrs = &usr->usrs;
+
+  int total = cs_total();
+  if (!g_cs.init) cs_sync_to_slot(usrs->default_skin);
+
+  float top_btn_h = frame_height * 2.0f;
+  float top_btn_w = bar_w * 0.26f;
+  float top_bar_bottom = margin_y + top_btn_h;
+  float cs_bar_top = ctx->size[1] - margin_y - top_btn_h;
+
+  int pre_idx = cs_selected_idx();
+
+  igSetCursorPosX(margin_x);
+  igSetCursorPosY(margin_y);
+  if (igButton("import \"ntlmod\" skins", (ImVec2){top_btn_w, top_btn_h})) {
+    app_open_skin_import();
+  }
+
+  if (pre_idx >= NUM_DEFAULT_SKINS) {
+    igSetCursorPosX(margin_x + bar_w - top_btn_w);
+    igSetCursorPosY(margin_y);
+    igPushStyleColor_Vec4(ImGuiCol_Button,
+                          (ImVec4){0.62f, 0.18f, 0.18f, 1.0f});
+    igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,
+                          (ImVec4){0.75f, 0.22f, 0.22f, 1.0f});
+    igPushStyleColor_Vec4(ImGuiCol_ButtonActive,
+                          (ImVec4){0.50f, 0.14f, 0.14f, 1.0f});
+    if (igButton("Delete", (ImVec2){top_btn_w, top_btn_h})) {
+      saved_skins_remove(pre_idx - NUM_DEFAULT_SKINS);
+      int new_total = cs_total();
+      int next_idx = pre_idx >= new_total ? new_total - 1 : pre_idx;
+      cs_sync_to_slot(next_idx);
+      total = new_total;
+    }
+    igPopStyleColor(3);
+  }
+
+  float center_x = ctx->size[0] * 0.5f;
+  float drag_y = top_bar_bottom + margin_y * 0.5f;
+  float drag_h = cs_bar_top - margin_y * 0.5f - drag_y;
+  if (drag_h < 10.0f) drag_h = 10.0f;
+  float center_y = drag_y + drag_h * 0.5f;
+
+  float spacing = drag_h * 0.19f;
+  if (spacing < 90.0f) spacing = 90.0f;
+  float base_unit = cs_base_unit(ctx->size[1]);
+
+  igSetCursorPosX(margin_x);
+  igSetCursorPosY(drag_y);
+  igInvisibleButton("##skin_carousel_drag", (ImVec2){bar_w, drag_h},
+                    ImGuiButtonFlags_None);
+  bool area_hovered = igIsItemHovered(ImGuiHoveredFlags_None);
+  bool area_active = igIsItemActive();
+  ImGuiIO* io = igGetIO_Nil();
+
+  if (area_active && !g_cs.dragging) {
+    g_cs.dragging = true;
+    g_cs.moved = false;
+    g_cs.last_y = io->MousePos.y;
+    g_cs.down_tm = glfwGetTime();
+    g_cs.vel = 0.0f;
+  } else if (!area_active && g_cs.dragging) {
+    double dt = glfwGetTime() - g_cs.down_tm;
+    g_cs.dragging = false;
+    if (dt < 0.16 && fabsf(g_cs.vel) > 0.03f) {
+      g_cs.vel = g_cs.vel > 0.0f ? 0.18f : -0.18f;
+    } else if (!g_cs.moved) {
+      float tap_off = (io->MousePos.y - center_y) / spacing;
+      if (fabsf(tap_off) > 0.45f) {
+        float delta = roundf(tap_off);
+        g_cs.vel = delta * 0.16f;
+      }
+    }
+  }
+
+  if (g_cs.dragging) {
+    float dy = io->MousePos.y - g_cs.last_y;
+    g_cs.last_y = io->MousePos.y;
+    if (fabsf(dy) > 2.0f) g_cs.moved = true;
+    float dscroll = -dy / spacing;
+    g_cs.scroll += dscroll;
+    g_cs.vel = g_cs.vel * 0.5f + dscroll * 0.5f;
+  } else {
+    if (area_hovered && fabsf(io->MouseWheel) > 0.01f) {
+      g_cs.vel -= io->MouseWheel * 0.18f;
+    }
+    g_cs.scroll += g_cs.vel;
+    g_cs.vel *= 0.925f;
+    float target = roundf(g_cs.scroll);
+    g_cs.vel -= (g_cs.scroll - target) * 0.025f;
+    if (fabsf(g_cs.vel) < 0.0005f && fabsf(g_cs.scroll - target) < 0.002f) {
+      g_cs.scroll = target;
+      g_cs.vel = 0.0f;
+    }
+  }
+
+  g_cs.phase += 1.0f / 23.0f;
+  int selected_slot = (int)floorf(g_cs.scroll + 0.5f);
+  int selected_idx = wrap_slot(selected_slot, total);
+
+  for (int i = 0; i < total && i < CS_MAX_SLOTS; i++) {
+    float target_sc = (i == selected_idx) ? 1.0f : 0.5f;
+    float rate = (i == selected_idx) ? 0.12f : 0.08f;
+    g_cs.scales[i] += (target_sc - g_cs.scales[i]) * rate;
+  }
+
+  for (int d = CS_HALF_VISIBLE; d >= 0; d--) {
+    for (int side = (d == 0 ? 0 : -1); side <= (d == 0 ? 0 : 1); side += 2) {
+      int off = d == 0 ? 0 : side * d;
+      int slot = selected_slot + off;
+      int idx = wrap_slot(slot, total);
+      float rel = (float)slot - g_cs.scroll;
+      float cy = center_y + rel * spacing;
+      if (cy < -spacing * 1.2f || cy > cs_bar_top + spacing * 1.2f) continue;
+      float cssc = g_cs.scales[idx];
+      draw_snake_preview(env, idx, NULL, false,
+                         resolve_skin_accessory(usrs, idx), center_x, cy,
+                         58.0f * base_unit * cssc, 10.0f * base_unit,
+                         15.0f * base_unit, cssc,
+                         g_cs.phase + (float)slot * 0.6f);
+    }
+  }
+
+  char idx_label[24];
+  snprintf(idx_label, sizeof(idx_label), "%d / %d", selected_idx + 1, total);
+  ImVec2 ts;
+  igCalcTextSize(&ts, idx_label, NULL, false, -1);
+  igSetCursorPosX(center_x - ts.x * 0.5f);
+  igSetCursorPosY(margin_y + (top_btn_h - ts.y) * 0.5f);
+  igTextColored((ImVec4){1, 1, 1, 0.75f}, "%s", idx_label);
+
+  float ok_btn_w = bar_w * 0.22f;
+  float action_btn_w = (bar_w - ok_btn_w - bar_gap * 2.0f) * 0.5f;
+
+  igSetCursorPosX(margin_x);
+  igSetCursorPosY(cs_bar_top);
+  if (igButton("Select cosmetics", (ImVec2){action_btn_w, top_btn_h})) {
+    g_sk_screen = SK_SCREEN_COSMETICS;
+  }
+  igSameLine(0, bar_gap);
+  if (igButton("Build a slither", (ImVec2){action_btn_w, top_btn_h})) {
+    backup_skin_code(usrs);
+    usrs->skin_code[0] = '\0';
+    g_preview_accessory = resolve_skin_accessory(usrs, selected_idx);
+    g_sk_screen = SK_SCREEN_BUILD;
+  }
+  igSameLine(0, bar_gap);
+  if (igButton("OK", (ImVec2){ok_btn_w, top_btn_h})) {
+    if (selected_idx >= NUM_DEFAULT_SKINS) {
+      const saved_skin* sv = saved_skins_get(selected_idx - NUM_DEFAULT_SKINS);
+      if (sv) {
+        usrs->custom_skin = true;
+        strncpy(usrs->skin_code, sv->code, MAX_SKIN_CODE_LEN);
+        usrs->skin_code[MAX_SKIN_CODE_LEN] = '\0';
+        usrs->accessory =
+            sv->accessory < NUM_ACCESSORIES ? sv->accessory : NO_ACCESSORY;
+      }
+    } else {
+      usrs->custom_skin = false;
+      usrs->default_skin = (uint8_t)selected_idx;
+    }
+    gdata->curr_screen = TITLE_SCREEN;
+    save_user_settings(usrs);
+  }
+}
+
+static void draw_cosmetics_screen(tenv* env, float margin_x, float margin_y,
+                                  float bar_w, float bar_gap, float bar_h,
+                                  float scale, float worm_scale) {
+  tuser_data* usr = env->usr;
+  tcontext* ctx = env->ctx;
+  ImGuiStyle* style = igGetStyle();
+  game_data* gdata = &usr->gdata;
+  user_settings* usrs = &usr->usrs;
+
+  int selected_idx = cs_selected_idx();
+  uint8_t current_acc = resolve_skin_accessory(usrs, selected_idx);
+
+  const int acc_rows = 4;
+  const int acc_cols = 8;
+  float worm_h = worm_scale * 1.6f;
+  float acc_gap_x = style->ItemSpacing.x * 1.5f;
+  float acc_gap_y = style->ItemSpacing.y * 1.5f;
+  float max_acc_w =
+      (bar_w - acc_gap_x * (float)(acc_cols - 1)) / (float)acc_cols;
+  float max_acc_h =
+      (ctx->size[1] - worm_h - bar_h - margin_y * 3.5f -
+       acc_gap_y * (float)(acc_rows - 1)) /
+      (float)acc_rows;
+  float acc_scale = GLM_MIN(max_acc_w, max_acc_h);
+  if (acc_scale > 150.0f) acc_scale = 150.0f;
+  if (acc_scale < 24.0f) acc_scale = 24.0f;
+
+  float acc_h = (float)acc_rows * acc_scale +
+                (float)(acc_rows - 1) * acc_gap_y;
+  float content_h = worm_h + acc_h + bar_h;
+  float gap = (ctx->size[1] - content_h) / 4.0f;
+  if (gap < margin_y) gap = margin_y;
+
+  float worm_top = gap;
+  float ay = worm_top + worm_h + gap;
+  float bar_y = ctx->size[1] - margin_y - bar_h;
+  if (ay + acc_h + gap > bar_y) ay = bar_y - gap - acc_h;
+
+  g_cs.phase += 1.0f / 23.0f;
+  float base_unit = cs_base_unit(ctx->size[1]);
+  float cw_scale = worm_scale * 1.12f;
+  float seg_step = cs_preview_step(base_unit, bar_w);
+  float center_x = ctx->size[0] * 0.5f;
+  float cy_w = worm_top + worm_h * 0.5f;
+
+  draw_snake_preview(env, selected_idx, NULL, false, current_acc, center_x,
+                     cy_w, cw_scale, seg_step, 15.0f * base_unit, 1.0f,
+                     g_cs.phase);
+
+  float acc_row_w = (float)acc_cols * acc_scale +
+                    (float)(acc_cols - 1) * acc_gap_x;
+  float ax = center_x - acc_row_w * 0.5f;
+  int aid = 0;
+  for (int i = 0; i < acc_rows; i++) {
+    for (int j = 0; j < acc_cols; j++) {
+      igSetCursorPosY(ay + acc_gap_y * i + acc_scale * i);
+      igSetCursorPosX(ax + acc_gap_x * j + acc_scale * j);
+      float ncx = igGetCursorPosX();
+      float ncy = igGetCursorPosY();
+      float a = 0.8f;
+      char label[4] = {0};
+      sprintf(label, "a%d", aid);
+      igPushStyleVar_Float(ImGuiStyleVar_FrameRounding, acc_scale / 2);
+      igPushStyleColor_Vec4(ImGuiCol_Button, (ImVec4){0, 0, 0, 0});
+      igPushStyleColor_Vec4(ImGuiCol_Border, (ImVec4){0, 0, 0, 0});
+      igPushStyleColor_Vec4(ImGuiCol_BorderShadow, (ImVec4){0, 0, 0, 0});
+      igPushStyleColor_Vec4(ImGuiCol_ButtonHovered, (ImVec4){0, 0, 0, 0});
+      igPushStyleColor_Vec4(ImGuiCol_ButtonActive, (ImVec4){0, 0, 0, 0});
+      igPushID_Str(label);
+      bool pressed = igButton("", (ImVec2){acc_scale, acc_scale});
+      igPopID();
+      igPopStyleVar(1);
+      igPopStyleColor(5);
+      if (pressed) {
+        uint8_t next_acc = (current_acc == aid) ? NO_ACCESSORY : (uint8_t)aid;
+        set_skin_accessory(usrs, selected_idx, next_acc);
+        current_acc = next_acc;
+      }
+      bool active = igIsItemActive();
+      bool hovered = igIsItemHovered(ImGuiHoveredFlags_None);
+      if (hovered) a = 1;
+      if (active) a = 0;
+      if (current_acc == aid) a = 1;
+      bp_renderer_push(
+          usr->r->bpr,
+          &(bp_instance){{ncx, ncy, acc_scale},
+                         gdata->accessories[aid].uv,
+                         {1, 1, 1, a},
+                         {0, 0, 0, 0},
+                         1.0f});
+      aid++;
+    }
+  }
+
+  float btn_w = (bar_w - bar_gap) * 0.5f;
+  igSetCursorPosX(margin_x);
+  igSetCursorPosY(bar_y);
+  igBeginDisabled(current_acc == NO_ACCESSORY);
+  if (igButton("None", (ImVec2){btn_w, bar_h})) {
+    set_skin_accessory(usrs, selected_idx, NO_ACCESSORY);
+  }
+  igEndDisabled();
+  igSameLine(0, bar_gap);
+  if (igButton("OK", (ImVec2){btn_w, bar_h})) {
+    g_sk_screen = SK_SCREEN_CAROUSEL;
+  }
+}
+
+static void draw_build_screen(tenv* env, float margin_x, float margin_y,
+                              float bar_w, float bar_gap, float bar_h,
+                              float scale, float worm_scale) {
+  tuser_data* usr = env->usr;
+  tcontext* ctx = env->ctx;
+  ImGuiStyle* style = igGetStyle();
+  game_data* gdata = &usr->gdata;
+  user_settings* usrs = &usr->usrs;
+
+  int code_len = (int)strlen(usrs->skin_code);
+  for (int i = code_len; i < MAX_SKIN_CODE_LEN + 1; i++)
+    usrs->skin_code[i] = 0;
+
+  static const int ntl_rows = 4;
+  static const int ntl_row_counts[4] = {11, 10, 9, 8};
+  static const int ntl_row_ids[4][11] = {
+      {27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 39},
+      {17, 18, 19, 20, 21, 22, 23, 24, 25, 26, -1},
+      {8, 9, 10, 11, 12, 13, 14, 15, 16, -1, -1},
+      {0, 1, 2, 3, 4, 5, 6, 7, -1, -1, -1},
+  };
+
+  float worm_h = worm_scale * 1.5f;
+  float input_pad_y = style->FramePadding.y * 2.5f;
+  float input_h = igGetFontSize() + input_pad_y * 2.0f;
+  float pal_gap_x = style->ItemSpacing.x * 1.5f;
+  float pal_gap_y = style->ItemSpacing.y * 1.25f;
+  float max_col_w = (bar_w - pal_gap_x * 10.0f) / 11.0f;
+  float max_col_h =
+      (ctx->size[1] - worm_h - input_h - bar_h - margin_y * 4.0f -
+       pal_gap_y * 3.0f) /
+      (float)ntl_rows;
+  float col_scale = GLM_MIN(max_col_w, max_col_h);
+  if (col_scale < scale) col_scale = scale;
+  if (col_scale > 120.0f) col_scale = 120.0f;
+
+  float pyramid_h = (float)ntl_rows * col_scale +
+                    (float)(ntl_rows - 1) * pal_gap_y;
+  float content_h = worm_h + pyramid_h + input_h + bar_h;
+  float gap = (ctx->size[1] - content_h) / 5.0f;
+  if (gap < margin_y * 0.6f) gap = margin_y * 0.6f;
+
+  float worm_top = gap;
+  float base_y = worm_top + worm_h + gap;
+  float input_y = base_y + pyramid_h + gap;
+  float bar_y = ctx->size[1] - margin_y - bar_h;
+  if (input_y + input_h + gap > bar_y) {
+    input_y = bar_y - gap - input_h;
+    base_y = input_y - gap - pyramid_h;
+  }
+
+  g_cs.phase += 1.0f / 23.0f;
+  float base_unit = cs_base_unit(ctx->size[1]);
+  float cw_scale = worm_scale * 1.12f;
+  float seg_step = cs_preview_step(base_unit, bar_w);
+  float center_x = ctx->size[0] * 0.5f;
+  float cy_w = worm_top + worm_h * 0.5f;
+
+  draw_snake_preview(env, 0, usrs->skin_code, true, g_preview_accessory,
+                     center_x, cy_w, cw_scale, seg_step, 15.0f * base_unit,
+                     1.0f, g_cs.phase);
+
+  float cy = base_y;
+  int skin_code_len = code_len;
+  float step_x = col_scale + pal_gap_x;
+  for (int i = 0; i < ntl_rows; i++) {
+    int count = ntl_row_counts[i];
+    float row_w = col_scale + (count - 1) * step_x;
+    for (int j = 0; j < count; j++) {
+      igSetCursorPosY(cy + pal_gap_y * i + col_scale * i);
+      igSetCursorPosX(center_x - row_w * 0.5f + j * step_x);
+      float ncx = igGetCursorPosX();
+      float ncy = igGetCursorPosY();
+      bp_renderer_push(usr->r->bpr,
+                       &(bp_instance){{ncx - col_scale * 0.25f,
+                                       ncy - col_scale * 0.25f,
+                                       col_scale * 1.5f},
+                                      gdata->SHADOW_UV,
+                                      {0, 0, 0, 0.2f}});
+    }
+  }
+
+  for (int i = 0; i < ntl_rows; i++) {
+    int count = ntl_row_counts[i];
+    float row_w = col_scale + (count - 1) * step_x;
+    for (int j = 0; j < count; j++) {
+      int cg_id = ntl_row_ids[i][j];
+      bool is_disabled = !(skin_code_len < MAX_SKIN_CODE_LEN);
+      igSetCursorPosY(cy + pal_gap_y * i + col_scale * i);
+      igSetCursorPosX(center_x - row_w * 0.5f + j * step_x);
+      float ncx = igGetCursorPosX();
+      float ncy = igGetCursorPosY();
+      bool ct = gdata->cg_colors_ct[cg_id];
+      float a = 0.85f * (1.0f - 0.5f * is_disabled);
+      igBeginDisabled(is_disabled);
+      char label[2] = {gdata->ntl_cg_map[cg_id], 0};
+      igPushStyleVar_Float(ImGuiStyleVar_FrameRounding, col_scale / 2);
+      igPushStyleColor_Vec4(ImGuiCol_Text, (ImVec4){ct, ct, ct, 1});
+      igPushStyleColor_Vec4(ImGuiCol_Button, (ImVec4){0, 0, 0, 0});
+      igPushStyleColor_Vec4(ImGuiCol_Border, (ImVec4){0, 0, 0, 0});
+      igPushStyleColor_Vec4(ImGuiCol_BorderShadow, (ImVec4){0, 0, 0, 0});
+      igPushStyleColor_Vec4(ImGuiCol_ButtonHovered, (ImVec4){0, 0, 0, 0});
+      igPushStyleColor_Vec4(ImGuiCol_ButtonActive, (ImVec4){0, 0, 0, 0});
+      igPushID_Int(cg_id);
+      bool pressed = igButton(label, (ImVec2){col_scale, col_scale});
+      igPopID();
+      igPopStyleVar(1);
+      igPopStyleColor(6);
+      igEndDisabled();
+      if (pressed && skin_code_len < MAX_SKIN_CODE_LEN) {
+        usrs->skin_code[skin_code_len++] = gdata->ntl_cg_map[cg_id];
+        usrs->skin_code[skin_code_len] = '\0';
+      }
+      bool active = igIsItemActive();
+      bool hovered = igIsItemHovered(ImGuiHoveredFlags_None);
+      if (hovered) a = 1;
+      if (active) a = 0.6f;
+      bp_renderer_push(usr->r->bpr, &(bp_instance){{ncx, ncy, col_scale},
+                                                   gdata->cg_uvs[cg_id],
+                                                   {1, 1, 1, a}});
+    }
+  }
+
+  float clear_w = input_h * 1.15f;
+  float save_w = bar_w * 0.14f;
+  float code_w = bar_w - clear_w - save_w - bar_gap * 2.0f;
+  igSetCursorPosX(margin_x);
+  igSetCursorPosY(input_y);
+  igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding,
+                      (ImVec2){style->FramePadding.x * 1.2f, input_pad_y});
+  igBeginDisabled(usrs->skin_code[0] == '\0');
+  if (igButton("\ue9ac", (ImVec2){clear_w, 0})) usrs->skin_code[0] = 0;
+  igEndDisabled();
+  igSameLine(0, bar_gap);
+  if (igButton(usrs->skin_code[0] ? usrs->skin_code : "Skin code",
+               (ImVec2){code_w, 0}))
+    app_open_text_dialog(2, "Skin code", usrs->skin_code);
+  igSameLine(0, bar_gap);
+  igBeginDisabled(usrs->skin_code[0] == '\0');
+  igPushStyleColor_Vec4(ImGuiCol_Button,
+                        (ImVec4){0.297f, 0.265f, 0.484f, 1.0f});
+  igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,
+                        (ImVec4){0.36f, 0.32f, 0.58f, 1.0f});
+  igPushStyleColor_Vec4(ImGuiCol_ButtonActive,
+                        (ImVec4){0.24f, 0.21f, 0.40f, 1.0f});
+  if (igButton("Save", (ImVec2){save_w, 0})) {
+    int added = saved_skins_add(usrs->skin_code, g_preview_accessory);
+    if (added >= 0) {
+      cs_sync_to_slot(NUM_DEFAULT_SKINS + added);
+      g_sk_screen = SK_SCREEN_CAROUSEL;
+    }
+  }
+  igPopStyleColor(3);
+  igEndDisabled();
+  igPopStyleVar(1);
+
+  float btn_w = (bar_w - bar_gap * 2.0f) / 3.0f;
+  igSetCursorPosX(margin_x);
+  igSetCursorPosY(bar_y);
+  if (igButton("C", (ImVec2){btn_w, bar_h}) && skin_code_len > 0) {
+    usrs->skin_code[skin_code_len - 1] = '\0';
+  }
+  igSameLine(0, bar_gap);
+  if (igButton("Back", (ImVec2){btn_w, bar_h})) {
+    restore_skin_code(usrs);
+    g_sk_screen = SK_SCREEN_CAROUSEL;
+  }
+  igSameLine(0, bar_gap);
+  if (igButton("OK", (ImVec2){btn_w, bar_h})) {
+    if (usrs->skin_code[0] != '\0') {
+      usrs->custom_skin = true;
+      int added = saved_skins_add(usrs->skin_code, g_preview_accessory);
+      if (added >= 0) {
+        cs_sync_to_slot(NUM_DEFAULT_SKINS + added);
+      }
+    } else {
+      restore_skin_code(usrs);
+    }
+    g_sk_screen = SK_SCREEN_CAROUSEL;
+  }
 }
 
 void ui_skin_editor_init(tenv* env) {
   saved_skins_load();
-  g_custom_mode = false;
+  g_sk_screen = SK_SCREEN_CAROUSEL;
+  g_code_backup[0] = '\0';
+  g_preview_accessory = NO_ACCESSORY;
   cs_sync_to_slot(env->usr->usrs.default_skin);
 }
 
 void ui_skin_editor_open(tenv* env) {
   user_settings* usrs = &env->usr->usrs;
   saved_skins_load();
-  g_custom_mode = false;
+  g_sk_screen = SK_SCREEN_CAROUSEL;
   int target = usrs->default_skin;
   if (usrs->custom_skin && usrs->skin_code[0] != '\0') {
     int n = saved_skins_count();
@@ -277,7 +811,6 @@ void ui_skin_editor(tenv* env) {
   tuser_data* usr = env->usr;
   tcontext* ctx = env->ctx;
   ImGuiStyle* style = igGetStyle();
-  game_data* gdata = &usr->gdata;
   user_settings* usrs = &usr->usrs;
 
   igPushFont(usr->imgui_data.regular_font[usrs->ui_font_size],
@@ -309,476 +842,20 @@ void ui_skin_editor(tenv* env) {
   float bar_h = frame_height * 2.6f;
   float bar_w = ctx->size[0] - margin_x * 2.0f;
   float bar_gap = style->ItemSpacing.x * 2.0f;
-  float bar_top = ctx->size[1] - margin_y - bar_h;
-  float bar_y = -1;
 
-  if (!g_custom_mode) {
-    int total = cs_total();
-    if (!g_cs.init) cs_sync_to_slot(usrs->default_skin);
-
-    float top_btn_h = frame_height * 2.0f;
-    float top_btn_w = bar_w * 0.26f;
-    float top_bar_bottom = margin_y + top_btn_h;
-    float cs_bar_top = ctx->size[1] - margin_y - top_btn_h;
-
-    int pre_slot = (int)floorf(g_cs.scroll + 0.5f);
-    int pre_idx = wrap_slot(pre_slot, total);
-
-    igSetCursorPosX(margin_x);
-    igSetCursorPosY(margin_y);
-    if (igButton("import \"ntlmod\" skins", (ImVec2){top_btn_w, top_btn_h})) {
-      app_open_skin_import();
-    }
-
-    if (pre_idx >= NUM_DEFAULT_SKINS) {
-      igSetCursorPosX(margin_x + bar_w - top_btn_w);
-      igSetCursorPosY(margin_y);
-      igPushStyleColor_Vec4(ImGuiCol_Button,
-                            (ImVec4){0.62f, 0.18f, 0.18f, 1.0f});
-      igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,
-                            (ImVec4){0.75f, 0.22f, 0.22f, 1.0f});
-      igPushStyleColor_Vec4(ImGuiCol_ButtonActive,
-                            (ImVec4){0.50f, 0.14f, 0.14f, 1.0f});
-      if (igButton("Delete", (ImVec2){top_btn_w, top_btn_h})) {
-        saved_skins_remove(pre_idx - NUM_DEFAULT_SKINS);
-        int new_total = cs_total();
-        int next_idx = pre_idx >= new_total ? new_total - 1 : pre_idx;
-        cs_sync_to_slot(next_idx);
-        total = new_total;
-        pre_slot = (int)floorf(g_cs.scroll + 0.5f);
-        pre_idx = wrap_slot(pre_slot, total);
-      }
-      igPopStyleColor(3);
-    }
-
-    float center_x = ctx->size[0] * 0.5f;
-    float drag_y = top_bar_bottom + margin_y * 0.5f;
-    float drag_h = cs_bar_top - margin_y * 0.5f - drag_y;
-    if (drag_h < 10.0f) drag_h = 10.0f;
-    float center_y = drag_y + drag_h * 0.5f;
-
-    float spacing = drag_h * 0.19f;
-    if (spacing < 90.0f) spacing = 90.0f;
-    float base_unit = ctx->size[1] / 620.0f;
-    if (base_unit < 0.85f) base_unit = 0.85f;
-    if (base_unit > 2.0f) base_unit = 2.0f;
-
-    igSetCursorPosX(margin_x);
-    igSetCursorPosY(drag_y);
-    igInvisibleButton("##skin_carousel_drag", (ImVec2){bar_w, drag_h},
-                      ImGuiButtonFlags_None);
-    bool area_hovered = igIsItemHovered(ImGuiHoveredFlags_None);
-    bool area_active = igIsItemActive();
-    ImGuiIO* io = igGetIO_Nil();
-
-    if (area_active && !g_cs.dragging) {
-      g_cs.dragging = true;
-      g_cs.moved = false;
-      g_cs.last_y = io->MousePos.y;
-      g_cs.down_tm = glfwGetTime();
-      g_cs.vel = 0.0f;
-    } else if (!area_active && g_cs.dragging) {
-      double dt = glfwGetTime() - g_cs.down_tm;
-      g_cs.dragging = false;
-      if (dt < 0.16 && fabsf(g_cs.vel) > 0.03f) {
-        g_cs.vel = g_cs.vel > 0.0f ? 0.18f : -0.18f;
-      } else if (!g_cs.moved) {
-        float tap_off = (io->MousePos.y - center_y) / spacing;
-        if (fabsf(tap_off) > 0.45f) {
-          float delta = roundf(tap_off);
-          g_cs.vel = delta * 0.16f;
-        }
-      }
-    }
-
-    if (g_cs.dragging) {
-      float dy = io->MousePos.y - g_cs.last_y;
-      g_cs.last_y = io->MousePos.y;
-      if (fabsf(dy) > 2.0f) g_cs.moved = true;
-      float dscroll = -dy / spacing;
-      g_cs.scroll += dscroll;
-      g_cs.vel = g_cs.vel * 0.5f + dscroll * 0.5f;
-    } else {
-      if (area_hovered && fabsf(io->MouseWheel) > 0.01f) {
-        g_cs.vel -= io->MouseWheel * 0.18f;
-      }
-      g_cs.scroll += g_cs.vel;
-      g_cs.vel *= 0.925f;
-      float target = roundf(g_cs.scroll);
-      g_cs.vel -= (g_cs.scroll - target) * 0.025f;
-      if (fabsf(g_cs.vel) < 0.0005f && fabsf(g_cs.scroll - target) < 0.002f) {
-        g_cs.scroll = target;
-        g_cs.vel = 0.0f;
-      }
-    }
-
-    g_cs.phase += 1.0f / 23.0f;
-    int selected_slot = (int)floorf(g_cs.scroll + 0.5f);
-    int selected_idx = wrap_slot(selected_slot, total);
-
-    for (int i = 0; i < total && i < CS_MAX_SLOTS; i++) {
-      float target_sc = (i == selected_idx) ? 1.0f : 0.5f;
-      float rate = (i == selected_idx) ? 0.12f : 0.08f;
-      g_cs.scales[i] += (target_sc - g_cs.scales[i]) * rate;
-    }
-
-    for (int d = CS_HALF_VISIBLE; d >= 0; d--) {
-      for (int side = (d == 0 ? 0 : -1); side <= (d == 0 ? 0 : 1); side += 2) {
-        int off = d == 0 ? 0 : side * d;
-        int slot = selected_slot + off;
-        int idx = wrap_slot(slot, total);
-        float rel = (float)slot - g_cs.scroll;
-        float cy = center_y + rel * spacing;
-        if (cy < -spacing * 1.2f || cy > cs_bar_top + spacing * 1.2f) continue;
-        draw_carousel_snake(env, idx, center_x, cy, base_unit,
-                            g_cs.scales[idx], g_cs.phase + (float)slot * 0.6f);
-      }
-    }
-
-    char idx_label[24];
-    snprintf(idx_label, sizeof(idx_label), "%d / %d", selected_idx + 1, total);
-    ImVec2 ts;
-    igCalcTextSize(&ts, idx_label, NULL, false, -1);
-    igSetCursorPosX(center_x - ts.x * 0.5f);
-    igSetCursorPosY(margin_y + (top_btn_h - ts.y) * 0.5f);
-    igTextColored((ImVec4){1, 1, 1, 0.75f}, "%s", idx_label);
-
-    igSetCursorPosX(margin_x);
-    igSetCursorPosY(cs_bar_top);
-    if (igButton("\ue905 Custom", (ImVec2){top_btn_w, top_btn_h})) {
-      if (selected_idx >= NUM_DEFAULT_SKINS) {
-        const saved_skin* sv =
-            saved_skins_get(selected_idx - NUM_DEFAULT_SKINS);
-        if (sv) {
-          strncpy(usrs->skin_code, sv->code, MAX_SKIN_CODE_LEN);
-          usrs->skin_code[MAX_SKIN_CODE_LEN] = '\0';
-          if (sv->accessory < NUM_ACCESSORIES)
-            usrs->accessory = sv->accessory;
-        }
-      }
-      g_custom_mode = true;
-    }
-    igSetCursorPosX(margin_x + bar_w - top_btn_w);
-    igSetCursorPosY(cs_bar_top);
-    if (igButton("OK", (ImVec2){top_btn_w, top_btn_h})) {
-      if (selected_idx >= NUM_DEFAULT_SKINS) {
-        const saved_skin* sv =
-            saved_skins_get(selected_idx - NUM_DEFAULT_SKINS);
-        if (sv) {
-          usrs->custom_skin = true;
-          strncpy(usrs->skin_code, sv->code, MAX_SKIN_CODE_LEN);
-          usrs->skin_code[MAX_SKIN_CODE_LEN] = '\0';
-          if (sv->accessory < NUM_ACCESSORIES)
-            usrs->accessory = sv->accessory;
-        }
-      } else {
-        usrs->custom_skin = false;
-        usrs->default_skin = (uint8_t)selected_idx;
-      }
-      gdata->curr_screen = TITLE_SCREEN;
-      save_user_settings(usrs);
-    }
-  } else {
-    float btn_w = (bar_w - bar_gap * 3.0f) / 4.0f;
-    vec2 tot_size = {style->ItemSpacing.x * 6 + 7 * scale,
-                     style->ItemSpacing.y * 2 + 3 * scale};
-    float worm_h = 2 * worm_scale + style->ItemSpacing.y;
-    float acc_scale = scale * 1.15f;
-    float pyramid_h = 3 * scale + 2 * style->ItemSpacing.y;
-    float acc_h = (scale + style->ItemSpacing.y) + acc_scale;
-    float input_pad_y = style->FramePadding.y * 3.0f;
-    float input_h = igGetFontSize() + input_pad_y * 2.0f;
-    float content_h = worm_h + pyramid_h + acc_h + input_h + bar_h;
-    float gap = (ctx->size[1] - content_h) / 6.0f;
-    if (gap < style->ItemSpacing.y) gap = style->ItemSpacing.y;
-
-    float worm_top = gap;
-    float base_y = worm_top + worm_h + gap;
-    float input_y = base_y + pyramid_h + gap + acc_h + gap;
-    bar_y = input_y + input_h + gap;
-
-    float sk_w =
-        worm_scale + (8 * (worm_scale / 48)) * ((MAX_SKIN_CODE_LEN / 2.0f) - 1);
-
-    igSetCursorPosX(ctx->size[0] * 0.5 - sk_w * 0.5f);
-    igSetCursorPosY(worm_top + worm_scale + style->ItemSpacing.y);
-
-    for (int i = strlen(usrs->skin_code); i < MAX_SKIN_CODE_LEN + 1; i++)
-      usrs->skin_code[i] = 0;
-
-    for (int i = (MAX_SKIN_CODE_LEN / 2) - 1; i >= 0; i--) {
-      bp_renderer_push(
-          usr->r->bpr,
-          &(bp_instance){{(igGetCursorPosX() + i * (8 * (worm_scale / 48))) -
-                              10 * (worm_scale / 48),
-                          igGetCursorPosY() - 10 * (worm_scale / 48),
-                          68 * (worm_scale / 48)},
-                         gdata->SHADOW_UV,
-                         {0, 0, 0, 0.2f}});
-    }
-
-    int cbp = 0;
-    for (int i = (MAX_SKIN_CODE_LEN / 2) - 1; i >= 0; i--) {
-      int cg_id =
-          get_cg_id(&usr->gdata, usrs->skin_code[MAX_SKIN_CODE_LEN - 1 - cbp]);
-      if (cg_id != -1) {
-        bp_renderer_push(
-            usr->r->bpr,
-            &(bp_instance){{igGetCursorPosX() + i * (8 * (worm_scale / 48)),
-                            igGetCursorPosY(), worm_scale},
-                           gdata->cg_uvs[cg_id],
-                           {1, 1, 1, 1}});
-      }
-      cbp++;
-    }
-
-    igSetCursorPosX(ctx->size[0] * 0.5 - sk_w * 0.5f);
-    igSetCursorPosY(worm_top);
-
-    for (int i = 0; i < MAX_SKIN_CODE_LEN / 2; i++) {
-      bp_renderer_push(
-          usr->r->bpr,
-          &(bp_instance){{(igGetCursorPosX() + i * (8 * (worm_scale / 48))) -
-                              10 * (worm_scale / 48),
-                          igGetCursorPosY() - 10 * (worm_scale / 48),
-                          68 * (worm_scale / 48)},
-                         gdata->SHADOW_UV,
-                         {0, 0, 0, 0.2f}});
-    }
-
-    vec2 last_bp_pos = {0, 0};
-    for (int i = 0; i < MAX_SKIN_CODE_LEN / 2; i++) {
-      int cg_id =
-          get_cg_id(&usr->gdata, usrs->skin_code[MAX_SKIN_CODE_LEN - 1 - cbp]);
-      last_bp_pos[0] = igGetCursorPosX() + i * (8 * (worm_scale / 48));
-      last_bp_pos[1] = igGetCursorPosY();
-      if (cg_id != -1) {
-        bp_renderer_push(usr->r->bpr,
-                         &(bp_instance){{last_bp_pos[0], last_bp_pos[1],
-                                         worm_scale, PI},
-                                        gdata->cg_uvs[cg_id],
-                                        {1, 1, 1, 1}});
-      }
-      cbp++;
-    }
-
-    float ssc = worm_scale / 29;
-    float ed = 6 * ssc;
-    float esp = 6 * ssc;
-    float er = 6;
-    default_skin_data* dfs = gdata->dfs;
-    float pr = dfs->pr;
-    float iris_r = er * ssc;
-    float pupil_r = pr * ssc;
-
-    float ex = ed;
-    float ey = -esp - .5;
-    bp_renderer_push(
-        usr->r->bpr,
-        &(bp_instance){{((last_bp_pos[0] + worm_scale / 2) + ex) - iris_r,
-                        ((last_bp_pos[1] + worm_scale / 2) + ey) - iris_r,
-                        iris_r * 2},
-                       gdata->cg_uvs[BLANK_UV],
-                       {dfs->ec.r, dfs->ec.g, dfs->ec.b, 1}});
-    ey = esp + .5;
-    bp_renderer_push(
-        usr->r->bpr,
-        &(bp_instance){{((last_bp_pos[0] + worm_scale / 2) + ex) - iris_r,
-                        ((last_bp_pos[1] + worm_scale / 2) + ey) - iris_r,
-                        iris_r * 2},
-                       gdata->cg_uvs[BLANK_UV],
-                       {dfs->ec.r, dfs->ec.g, dfs->ec.b, 1}});
-    ex = ed + .5 + 2 * ssc;
-    ey = -esp;
-    bp_renderer_push(
-        usr->r->bpr,
-        &(bp_instance){
-            {((last_bp_pos[0] + worm_scale / 2) + ex) - pupil_r,
-             ((last_bp_pos[1] + worm_scale / 2) + ey) - pupil_r, pupil_r * 2},
-            gdata->cg_uvs[BLANK_UV],
-            {dfs->ppc.r, dfs->ppc.g, dfs->ppc.b, 1}});
-    ey = esp;
-    bp_renderer_push(
-        usr->r->bpr,
-        &(bp_instance){
-            {((last_bp_pos[0] + worm_scale / 2) + ex) - pupil_r,
-             ((last_bp_pos[1] + worm_scale / 2) + ey) - pupil_r, pupil_r * 2},
-            gdata->cg_uvs[BLANK_UV],
-            {dfs->ppc.r, dfs->ppc.g, dfs->ppc.b, 1}});
-
-    if (usrs->accessory < NUM_ACCESSORIES) {
-      accessory_data* acc = gdata->accessories + usrs->accessory;
-      ex = acc->of * ed;
-      ey = 0;
-      float m = worm_scale * 0.5f * acc->sc;
-      float acx = (ex + last_bp_pos[0] + worm_scale / 2);
-      float acy = (ey + last_bp_pos[1] + worm_scale / 2);
-      bp_renderer_push(
-          usr->r->bpr,
-          &(bp_instance){{acx - m, acy - m, m * 2, 0},
-                         acc->uv,
-                         {1, 1, 1, 1},
-                         {0, 0, 0, 0},
-                         1.0f});
-    }
-
-    float row_w_in = bar_w;
-    float save_w = (bar_w - bar_gap * 3.0f) / 4.0f;
-    float code_w = row_w_in - save_w - bar_gap;
-    igSetCursorPosX(margin_x);
-    igSetCursorPosY(input_y);
-    igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding,
-                        (ImVec2){style->FramePadding.x * 1.2f,
-                                 style->FramePadding.y * 3.0f});
-    if (igButton(usrs->skin_code[0] ? usrs->skin_code : "Skin code",
-                 (ImVec2){code_w, 0}))
-      app_open_text_dialog(2, "Skin code", usrs->skin_code);
-    igSameLine(0, bar_gap);
-    igBeginDisabled(usrs->skin_code[0] == '\0');
-    igPushStyleColor_Vec4(ImGuiCol_Button,
-                          (ImVec4){0.297f, 0.265f, 0.484f, 1.0f});
-    igPushStyleColor_Vec4(ImGuiCol_ButtonHovered,
-                          (ImVec4){0.36f, 0.32f, 0.58f, 1.0f});
-    igPushStyleColor_Vec4(ImGuiCol_ButtonActive,
-                          (ImVec4){0.24f, 0.21f, 0.40f, 1.0f});
-    if (igButton("Save", (ImVec2){save_w, 0})) {
-      int added = saved_skins_add(usrs->skin_code, usrs->accessory);
-      if (added >= 0) {
-        g_custom_mode = false;
-        cs_sync_to_slot(NUM_DEFAULT_SKINS + added);
-      }
-    }
-    igPopStyleColor(3);
-    igEndDisabled();
-    igPopStyleVar(1);
-
-    igSetCursorPosX(ctx->size[0] * 0.5 - tot_size[0] * 0.5f);
-    igSetCursorPosY(base_y);
-    float cy = igGetCursorPosY();
-    int skin_code_len = strlen(usrs->skin_code);
-    static const int color_rows[3] = {12, 14, 16};
-    float step_x = scale + style->ItemSpacing.x * 2.5f;
-    for (int i = 0; i < 3; i++) {
-      int count = color_rows[i];
-      float row_w = scale + (count - 1) * step_x;
-      for (int j = 0; j < count; j++) {
-        igSetCursorPosY(cy + style->ItemSpacing.y * i + scale * i);
-        igSetCursorPosX(ctx->size[0] * 0.5f - row_w * 0.5f + j * step_x);
-        float ncx = igGetCursorPosX();
-        float ncy = igGetCursorPosY();
-        bp_renderer_push(usr->r->bpr,
-                         &(bp_instance){{ncx - scale * 0.25f,
-                                         ncy - scale * 0.25f, scale * 1.5f},
-                                        gdata->SHADOW_UV,
-                                        {0, 0, 0, 0.2f}});
-      }
-    }
-
-    int cg_id = 0;
-    for (int i = 0; i < 3; i++) {
-      int count = color_rows[i];
-      float row_w = scale + (count - 1) * step_x;
-      for (int j = 0; j < count; j++) {
-        bool is_disabled =
-            (cg_id == 36 || cg_id == 38 || cg_id == 40 || cg_id == 41 ||
-             !(skin_code_len < MAX_SKIN_CODE_LEN));
-        igSetCursorPosY(cy + style->ItemSpacing.y * i + scale * i);
-        igSetCursorPosX(ctx->size[0] * 0.5f - row_w * 0.5f + j * step_x);
-        float ncx = igGetCursorPosX();
-        float ncy = igGetCursorPosY();
-        bool ct = gdata->cg_colors_ct[cg_id];
-        float a = 0.8f * (1.0f - 0.5f * is_disabled);
-        igBeginDisabled(is_disabled);
-        char label[2] = {gdata->ntl_cg_map[cg_id], 0};
-        igPushStyleVar_Float(ImGuiStyleVar_FrameRounding, scale / 2);
-        igPushStyleColor_Vec4(ImGuiCol_Text, (ImVec4){ct, ct, ct, 1});
-        igPushStyleColor_Vec4(ImGuiCol_Button, (ImVec4){0, 0, 0, 0});
-        igPushStyleColor_Vec4(ImGuiCol_Border, (ImVec4){0, 0, 0, 0});
-        igPushStyleColor_Vec4(ImGuiCol_BorderShadow, (ImVec4){0, 0, 0, 0});
-        igPushStyleColor_Vec4(ImGuiCol_ButtonHovered, (ImVec4){0, 0, 0, 0});
-        igPushStyleColor_Vec4(ImGuiCol_ButtonActive, (ImVec4){0, 0, 0, 0});
-        igPushID_Int(cg_id);
-        bool pressed = igButton(label, (ImVec2){scale, scale});
-        igPopID();
-        igPopStyleVar(1);
-        igPopStyleColor(6);
-        igEndDisabled();
-        if (pressed) {
-          if (strlen(usrs->skin_code) < MAX_SKIN_CODE_LEN) {
-            usrs->skin_code[strlen(usrs->skin_code)] = gdata->ntl_cg_map[cg_id];
-          }
-        }
-        bool active = igIsItemActive();
-        bool hovered = igIsItemHovered(ImGuiHoveredFlags_None);
-        if (hovered) a = 1;
-        if (active) a = 0.6f;
-        bp_renderer_push(usr->r->bpr, &(bp_instance){{ncx, ncy, scale},
-                                                     gdata->cg_uvs[cg_id],
-                                                     {1, 1, 1, a}});
-        cg_id++;
-      }
-    }
-
-    float acc_row_w = 16 * acc_scale + 15 * style->ItemSpacing.x;
-    float ax = ctx->size[0] * 0.5f - acc_row_w * 0.5f;
-    float ay = base_y + (scale + style->ItemSpacing.y) * 3;
-    int aid = 0;
-    for (int i = 0; i < 2; i++) {
-      for (int j = 0; j < 16; j++) {
-        igSetCursorPosY(ay + style->ItemSpacing.y * i + acc_scale * i);
-        igSetCursorPosX(ax + style->ItemSpacing.x * j + acc_scale * j);
-        float ncx = igGetCursorPosX();
-        float ncy = igGetCursorPosY();
-        float a = 0.8f;
-        char label[4] = {0};
-        sprintf(label, "a%d", aid);
-        igPushStyleVar_Float(ImGuiStyleVar_FrameRounding, acc_scale / 2);
-        igPushStyleColor_Vec4(ImGuiCol_Button, (ImVec4){0, 0, 0, 0});
-        igPushStyleColor_Vec4(ImGuiCol_Border, (ImVec4){0, 0, 0, 0});
-        igPushStyleColor_Vec4(ImGuiCol_BorderShadow, (ImVec4){0, 0, 0, 0});
-        igPushStyleColor_Vec4(ImGuiCol_ButtonHovered, (ImVec4){0, 0, 0, 0});
-        igPushStyleColor_Vec4(ImGuiCol_ButtonActive, (ImVec4){0, 0, 0, 0});
-        igPushID_Str(label);
-        bool pressed = igButton("", (ImVec2){acc_scale, acc_scale});
-        igPopID();
-        igPopStyleVar(1);
-        igPopStyleColor(5);
-        if (pressed) {
-          usrs->accessory = usrs->accessory == aid ? NO_ACCESSORY : aid;
-        }
-        bool active = igIsItemActive();
-        bool hovered = igIsItemHovered(ImGuiHoveredFlags_None);
-        if (hovered) a = 1;
-        if (active) a = 0;
-        if (usrs->accessory == aid) a = 1;
-        bp_renderer_push(
-            usr->r->bpr,
-            &(bp_instance){{ncx, ncy, acc_scale},
-                           gdata->accessories[aid].uv,
-                           {1, 1, 1, a},
-                           {0, 0, 0, 0},
-                           1.0f});
-        aid++;
-      }
-    }
-
-    igSetCursorPosX(margin_x);
-    igSetCursorPosY(bar_y >= 0 ? bar_y : bar_top);
-    if (igButton("C", (ImVec2){btn_w, bar_h}) && strlen(usrs->skin_code) > 0)
-      usrs->skin_code[strlen(usrs->skin_code) - 1] = 0;
-    igSameLine(0, bar_gap);
-    if (igButton("\ue9ac", (ImVec2){btn_w, bar_h})) usrs->skin_code[0] = 0;
-    igSameLine(0, bar_gap);
-    if (igButton("\uea40 Default", (ImVec2){btn_w, bar_h})) {
-      g_custom_mode = false;
-      cs_sync_to_slot(rand() % NUM_DEFAULT_SKINS);
-    }
-    igSameLine(0, bar_gap);
-    if (igButton("OK", (ImVec2){btn_w, bar_h})) {
-      usrs->custom_skin = usrs->skin_code[0] != 0;
-      gdata->curr_screen = TITLE_SCREEN;
-      save_user_settings(usrs);
-    }
+  switch (g_sk_screen) {
+    case SK_SCREEN_CAROUSEL:
+      draw_carousel_screen(env, margin_x, margin_y, bar_w, bar_gap,
+                           frame_height);
+      break;
+    case SK_SCREEN_COSMETICS:
+      draw_cosmetics_screen(env, margin_x, margin_y, bar_w, bar_gap, bar_h,
+                            scale, worm_scale);
+      break;
+    case SK_SCREEN_BUILD:
+      draw_build_screen(env, margin_x, margin_y, bar_w, bar_gap, bar_h, scale,
+                        worm_scale);
+      break;
   }
 
   igPopFont();

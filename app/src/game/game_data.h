@@ -138,6 +138,7 @@ typedef struct game_data {
     int fps;
     int cping;
     int ping;
+    uint32_t session_id;
     int score;
     int lb_pos;
     int rank;
